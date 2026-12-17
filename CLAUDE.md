@@ -16,6 +16,9 @@ SOLID and DRY, but KISS and YAGNI win when they conflict. This is a demo:
 
 - Interfaces only where packages meet, so tests can script a misbehaving agent or a failing LLM. None for a single implementation inside a package.
 - No config options or abstractions for needs the slice doesn't have.
+- Readability over premature optimization.
+- SQL: readability always beats DRY. Write each query out in full where it runs, never built from shared pieces (column lists, filters, query endings), so it reads without assembling a string in your head. Repeating a query is fine.
+- Other code: DRY usually wins, unless it hurts readability noticeably.
 
 ## Architecture
 

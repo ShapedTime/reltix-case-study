@@ -16,11 +16,6 @@ import (
 // Callers can't tell which, so it doesn't reveal other tenants' inquiries.
 var ErrNotFound = errors.New("inquiry not found")
 
-const (
-	inquiryColumns = `i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category, i.status, i.created_at, i.last_message_at`
-	messageColumns = `m.id, m.author, m.body, m.created_at`
-)
-
 type Config struct {
 	DatabaseURL string `koanf:"database_url"`
 }
@@ -66,17 +61,24 @@ func checkRowSecurity(ctx context.Context, pool *pgxpool.Pool) error {
 func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, category Category, text string) (Inquiry, error) {
 	var inq Inquiry
 	err := s.withScope(ctx, AsTenant(tenantID), func(tx pgx.Tx) error {
-		rows, _ := tx.Query(ctx,
-			`INSERT INTO inquiry.inquiries AS i (tenant_id, category)
-			 VALUES ($1, NULLIF($2, ''))
-			 RETURNING `+inquiryColumns,
+		rows, _ := tx.Query(ctx, `
+			INSERT INTO inquiry.inquiries (tenant_id, category)
+			VALUES ($1, NULLIF($2, ''))
+			RETURNING id, reference, tenant_id, COALESCE(category, '') AS category,
+			          status, created_at, last_message_at`,
 			tenantID, category)
 		var err error
-		if inq, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry]); err != nil {
+		inq, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry])
+		if err != nil {
 			return err
 		}
 
-		msg, err := insertMessage(ctx, tx, inq.ID, tenantID, AuthorTenant, text)
+		rows, _ = tx.Query(ctx, `
+			INSERT INTO inquiry.inquiry_messages (inquiry_id, tenant_id, direction, author, body)
+			VALUES ($1, $2, 'in', 'tenant', $3)
+			RETURNING id, author, body, created_at`,
+			inq.ID, tenantID, text)
+		msg, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Message])
 		inq.Messages = []Message{msg}
 		return err
 	})
@@ -91,17 +93,41 @@ func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid
 	var msg Message
 	err := s.withScope(ctx, scope, func(tx pgx.Tx) error {
 		var tenantID uuid.UUID
-		err := tx.QueryRow(ctx,
-			`UPDATE inquiry.inquiries i
-			 SET last_message_at = now(), updated_at = now()
-			 WHERE `+scope.filter+` AND i.id = $2
-			 RETURNING i.tenant_id`,
-			scope.id, inquiryID).Scan(&tenantID)
+		var err error
+		if scope.isManager() {
+			err = tx.QueryRow(ctx, `
+				UPDATE inquiry.inquiries
+				SET last_message_at = now(), updated_at = now()
+				WHERE id = $1
+				  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
+				RETURNING tenant_id`,
+				inquiryID, scope.managerID).Scan(&tenantID)
+		} else {
+			err = tx.QueryRow(ctx, `
+				UPDATE inquiry.inquiries
+				SET last_message_at = now(), updated_at = now()
+				WHERE id = $1
+				  AND tenant_id = $2
+				RETURNING tenant_id`,
+				inquiryID, scope.tenantID).Scan(&tenantID)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
-			return notFound(err)
+			return err
 		}
 
-		msg, err = insertMessage(ctx, tx, inquiryID, tenantID, author, body)
+		direction := "out"
+		if author == AuthorTenant {
+			direction = "in"
+		}
+		rows, _ := tx.Query(ctx, `
+			INSERT INTO inquiry.inquiry_messages (inquiry_id, tenant_id, direction, author, body)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id, author, body, created_at`,
+			inquiryID, tenantID, direction, author, body)
+		msg, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Message])
 		return err
 	})
 	if err != nil {
@@ -114,8 +140,38 @@ func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid
 func (s *Service) Get(ctx context.Context, scope Scope, inquiryID uuid.UUID) (Inquiry, error) {
 	var inqs []Inquiry
 	err := s.withScope(ctx, scope, func(tx pgx.Tx) error {
+		var rows pgx.Rows
+		if scope.isManager() {
+			rows, _ = tx.Query(ctx, `
+				SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
+				       i.status, i.created_at, i.last_message_at,
+				       m.id         AS message_id,
+				       m.author     AS message_author,
+				       m.body       AS message_body,
+				       m.created_at AS message_created_at
+				FROM inquiry.inquiries i
+				JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+				WHERE i.id = $1
+				  AND i.tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
+				ORDER BY m.created_at`,
+				inquiryID, scope.managerID)
+		} else {
+			rows, _ = tx.Query(ctx, `
+				SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
+				       i.status, i.created_at, i.last_message_at,
+				       m.id         AS message_id,
+				       m.author     AS message_author,
+				       m.body       AS message_body,
+				       m.created_at AS message_created_at
+				FROM inquiry.inquiries i
+				JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+				WHERE i.id = $1
+				  AND i.tenant_id = $2
+				ORDER BY m.created_at`,
+				inquiryID, scope.tenantID)
+		}
 		var err error
-		inqs, err = selectWithMessages(ctx, tx, scope, `AND i.id = $2`, inquiryID)
+		inqs, err = collectWithMessages(rows)
 		return err
 	})
 	if err == nil && len(inqs) == 0 {
@@ -131,14 +187,14 @@ func (s *Service) Get(ctx context.Context, scope Scope, inquiryID uuid.UUID) (In
 // the manager first, then by latest message. Messages are not loaded.
 func (s *Service) ListByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
 	var inqs []Inquiry
-	scope := AsManager(managerID)
-	err := s.withScope(ctx, scope, func(tx pgx.Tx) error {
-		rows, _ := tx.Query(ctx,
-			`SELECT `+inquiryColumns+`
-			 FROM inquiry.inquiries i
-			 WHERE `+scope.filter+`
-			 ORDER BY (i.status = $2) DESC, i.last_message_at DESC`,
-			scope.id, StatusNeedsManager)
+	err := s.withScope(ctx, AsManager(managerID), func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `
+			SELECT id, reference, tenant_id, COALESCE(category, '') AS category,
+			       status, created_at, last_message_at
+			FROM inquiry.inquiries
+			WHERE tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
+			ORDER BY (status = 'needs_manager') DESC, last_message_at DESC`,
+			managerID)
 		var err error
 		inqs, err = pgx.CollectRows(rows, pgx.RowToStructByName[Inquiry])
 		return err
@@ -153,11 +209,27 @@ func (s *Service) ListByManager(ctx context.Context, managerID uuid.UUID) ([]Inq
 // message, newest first. limit caps the number of inquiries; 0 returns all.
 func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]Inquiry, error) {
 	var inqs []Inquiry
-	scope := AsTenant(tenantID)
-	err := s.withScope(ctx, scope, func(tx pgx.Tx) error {
+	err := s.withScope(ctx, AsTenant(tenantID), func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `
+			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
+			       i.status, i.created_at, i.last_message_at,
+			       m.id         AS message_id,
+			       m.author     AS message_author,
+			       m.body       AS message_body,
+			       m.created_at AS message_created_at
+			-- Limit the inquiries before joining, so the limit counts inquiries, not messages.
+			FROM (
+			  SELECT *
+			  FROM inquiry.inquiries
+			  WHERE tenant_id = $1
+			  ORDER BY last_message_at DESC
+			  LIMIT NULLIF($2, 0) -- LIMIT NULL means no limit
+			) i
+			JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+			ORDER BY i.last_message_at DESC, i.id, m.created_at`,
+			tenantID, limit)
 		var err error
-		inqs, err = selectWithMessages(ctx, tx, scope,
-			`ORDER BY i.last_message_at DESC LIMIT NULLIF($2, 0)`, limit)
+		inqs, err = collectWithMessages(rows)
 		return err
 	})
 	if err != nil {
@@ -166,13 +238,12 @@ func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit in
 	return inqs, nil
 }
 
-// selectWithMessages returns the inquiries within the scope, each with its
-// messages oldest first, by latest message, newest first. rest ends the query
-// that selects the inquiries, with arg as $2; the messages are joined to its
-// result, so a limit there counts inquiries.
-func selectWithMessages(ctx context.Context, tx pgx.Tx, scope Scope, rest string, arg any) ([]Inquiry, error) {
-	// One row per message. The message columns are renamed so they don't
-	// clash with the inquiry's.
+// collectWithMessages reads rows of inquiries joined with their messages, one
+// row per message, into inquiries that each hold their messages. The query
+// selects the inquiry columns and the message columns as message_id,
+// message_author, message_body and message_created_at, and returns the rows of
+// one inquiry next to each other.
+func collectWithMessages(rows pgx.Rows) ([]Inquiry, error) {
 	type row struct {
 		Inquiry
 		MessageID        uuid.UUID `db:"message_id"`
@@ -180,20 +251,11 @@ func selectWithMessages(ctx context.Context, tx pgx.Tx, scope Scope, rest string
 		MessageBody      string    `db:"message_body"`
 		MessageCreatedAt time.Time `db:"message_created_at"`
 	}
-	rows, _ := tx.Query(ctx,
-		`SELECT `+inquiryColumns+`,
-		        m.id AS message_id, m.author AS message_author,
-		        m.body AS message_body, m.created_at AS message_created_at
-		 FROM (SELECT * FROM inquiry.inquiries i WHERE `+scope.filter+` `+rest+`) i
-		 JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
-		 ORDER BY i.last_message_at DESC, i.id, m.created_at`,
-		scope.id, arg)
 	found, err := pgx.CollectRows(rows, pgx.RowToStructByName[row])
 	if err != nil {
 		return nil, err
 	}
 
-	// The rows of one inquiry are next to each other.
 	var inqs []Inquiry
 	for _, r := range found {
 		if len(inqs) == 0 || inqs[len(inqs)-1].ID != r.ID {
@@ -208,24 +270,4 @@ func selectWithMessages(ctx context.Context, tx pgx.Tx, scope Scope, rest string
 		})
 	}
 	return inqs, nil
-}
-
-func insertMessage(ctx context.Context, tx pgx.Tx, inquiryID, tenantID uuid.UUID, author Author, body string) (Message, error) {
-	direction := "out"
-	if author == AuthorTenant {
-		direction = "in"
-	}
-	rows, _ := tx.Query(ctx,
-		`INSERT INTO inquiry.inquiry_messages AS m (inquiry_id, tenant_id, direction, author, body)
-		 VALUES ($1, $2, $3, $4, $5)
-		 RETURNING `+messageColumns,
-		inquiryID, tenantID, direction, author, body)
-	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Message])
-}
-
-func notFound(err error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	return err
 }
