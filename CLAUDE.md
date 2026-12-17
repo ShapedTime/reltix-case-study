@@ -41,6 +41,7 @@ The existing platform is stubbed in Postgres (`platform` schema). Case status is
 - Tool-call arguments supply only the description; tenant and inquiry ids come from the orchestrator's context.
 - If the historic agent returns an inquiry id that wasn't in the list it was given, treat the message as a new inquiry.
 - Every inquiry read or write is scoped to a tenant or a manager. Out of scope returns "not found".
+- The server connects as role `reltix_app` so row-level security applies. Each transaction on `inquiry` tables sets exactly one of `app.tenant_id` or `app.manager_id`, locally to the transaction. Queries still filter explicitly.
 - Prompts contain only the current tenant's data.
 - On LLM failure, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox.
 - An unknown sender gets a generic reply.
