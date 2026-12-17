@@ -12,13 +12,6 @@ type inboundMessage struct {
 	Text           string `json:"text"`
 }
 
-// Routes returns the gateway's HTTP routes, relative to its prefix.
-func Routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /inbound", handleInbound)
-	return mux
-}
-
 // handleInbound stands in for Telegram during development. It trusts the sender
 // id in the body, so it must not be exposed publicly.
 func handleInbound(w http.ResponseWriter, r *http.Request) {

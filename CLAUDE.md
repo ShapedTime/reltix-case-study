@@ -1,10 +1,8 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Demo slice for a take-home challenge. `README.md` has the overview, setup, commands and configuration; keep it short and update it when any of those change.
 
-Demo slice for a take-home challenge: a tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
-
-Stack: Go with pgx, PostgreSQL, Vite + React. Ask before adding any other dependency or framework, backend or frontend.
+Stack: Go with pgx and koanf (config), PostgreSQL, Vite + React. Ask before adding any other dependency or framework, backend or frontend.
 
 ## Scope
 
@@ -19,24 +17,6 @@ SOLID and DRY, but KISS and YAGNI win when they conflict. This is a demo:
 - Interfaces only where packages meet, so tests can script a misbehaving agent or a failing LLM. None for a single implementation inside a package.
 - No config options or abstractions for needs the slice doesn't have.
 
-## Commands
-
-The frontend is not scaffolded yet. Update this section when it lands.
-
-```sh
-docker compose up -d                                # Postgres :5432, pgAdmin :5050, applies db-scripts/migrations; from the repo root
-# from backend/
-go run ./cmd/server
-go vet ./...
-go test ./...
-go test ./internal/orchestrator -run TestName       # single test
-# from frontend/
-npm run dev
-npm run build
-```
-
-`POST /gateway/inbound {telegram_user_id, text}` drives the whole flow without Telegram.
-
 ## Architecture
 
 One Go binary. `cmd/server` wires the `internal/` packages that call each other through interfaces:
@@ -47,11 +27,13 @@ One Go binary. `cmd/server` wires the `internal/` packages that call each other 
 - `inquiry`: owns inquiries and messages in Postgres. Used by `orchestrator` and `inbox`.
 - `inbox`: HTTP API for the React frontend. Identifies the manager and goes through `inquiry` for data, no SQL of its own.
 
-`cmd/server` runs one HTTP server on `127.0.0.1:8080`. Each service with HTTP routes exposes `Routes()` and is mounted under its own prefix (`/gateway`, later `/inbox`).
+`cmd/server` runs one HTTP server. Each service with HTTP routes exposes `RegisterRoutes(*router.Group)` and is mounted under its own prefix (`/gateway`, later `/inbox`). `POST /gateway/inbound` drives the whole flow without Telegram and must only exist when `env` is `dev`.
 
 Per message: resolve tenant → load the tenant's recent history → historic agent matches an existing inquiry or returns null → categorizer (new inquiries only) → main agent replies and may call the create-maintenance-case tool → save → send.
 
-The existing platform (tenant records, maintenance cases, manager-to-tenant mapping) is stubbed in Postgres. Case status is read from the stub each time an inquiry is loaded, never copied onto the inquiry.
+Secrets come from the environment only, never `backend/config.yml`. A package with settings declares its own `Config` struct and takes it as an argument; `internal/config` composes and loads them, and only `cmd/server` imports it.
+
+The existing platform is stubbed in Postgres (`platform` schema). Case status is read from the stub each time an inquiry is loaded, never copied onto the inquiry.
 
 ## Invariants
 

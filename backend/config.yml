@@ -1,0 +1,6 @@
+# Defaults. Override with RELTIX_* environment variables, e.g. RELTIX_HTTP__ADDR.
+# No secrets here: those come from the environment only.
+env: dev # dev or prod
+http:
+  # Keep on localhost in dev: /gateway/inbound lets the caller claim to be any tenant.
+  addr: 127.0.0.1:8080

@@ -5,7 +5,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
 )
+
+func newHandler(cfg Config) http.Handler {
+	mux := http.NewServeMux()
+	New(cfg).RegisterRoutes(router.NewGroup(mux, "/gateway"))
+	return mux
+}
 
 func TestInbound(t *testing.T) {
 	tests := []struct {
@@ -23,14 +31,25 @@ func TestInbound(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, "/inbound", strings.NewReader(tt.body))
+			req := httptest.NewRequest(tt.method, "/gateway/inbound", strings.NewReader(tt.body))
 			rec := httptest.NewRecorder()
 
-			Routes().ServeHTTP(rec, req)
+			newHandler(Config{EnableInbound: true}).ServeHTTP(rec, req)
 
 			if rec.Code != tt.want {
 				t.Errorf("status = %d, want %d", rec.Code, tt.want)
 			}
 		})
+	}
+}
+
+func TestInboundDisabled(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/gateway/inbound", strings.NewReader(`{"telegram_user_id": 1001, "text": "hi"}`))
+	rec := httptest.NewRecorder()
+
+	newHandler(Config{EnableInbound: false}).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusNotFound)
 	}
 }

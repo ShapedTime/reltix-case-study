@@ -6,24 +6,31 @@ import (
 	"os"
 	"time"
 
+	"github.com/ShapedTime/reltix-case-study/backend/internal/config"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
 )
 
-// Localhost only: /gateway/inbound lets the caller claim to be any tenant.
-const addr = "127.0.0.1:8080"
-
 func main() {
-	// Each service owns one path prefix and registers its routes relative to it.
+	// Relative to backend/, where the server is run from.
+	cfg, err := config.Load("config.yml")
+	if err != nil {
+		slog.Error("load config", "err", err)
+		os.Exit(1)
+	}
+
 	mux := http.NewServeMux()
-	mux.Handle("/gateway/", http.StripPrefix("/gateway", gateway.Routes()))
+
+	gw := gateway.New(cfg.Gateway)
+	gw.RegisterRoutes(router.NewGroup(mux, "/gateway"))
 
 	srv := &http.Server{
-		Addr:              addr,
+		Addr:              cfg.HTTP.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	slog.Info("starting http server", "addr", addr)
+	slog.Info("starting http server", "addr", cfg.HTTP.Addr, "env", cfg.Env)
 	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("http server stopped", "err", err)
 		os.Exit(1)
