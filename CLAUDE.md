@@ -21,7 +21,7 @@ SOLID and DRY, but KISS and YAGNI win when they conflict. This is a demo:
 
 ## Commands
 
-Not scaffolded yet: no `go.mod` or frontend package. Update this section as they land.
+The frontend is not scaffolded yet. Update this section when it lands.
 
 ```sh
 docker compose up -d                                # Postgres :5432, pgAdmin :5050, applies db-scripts/migrations; from the repo root
@@ -35,7 +35,7 @@ npm run dev
 npm run build
 ```
 
-`POST /dev/inbound {telegram_user_id, text}` drives the whole flow without Telegram.
+`POST /gateway/inbound {telegram_user_id, text}` drives the whole flow without Telegram.
 
 ## Architecture
 
@@ -46,6 +46,8 @@ One Go binary. `cmd/server` wires the `internal/` packages that call each other 
 - `agent`: LLM calls (historic, categorizer, main).
 - `inquiry`: owns inquiries and messages in Postgres. Used by `orchestrator` and `inbox`.
 - `inbox`: HTTP API for the React frontend. Identifies the manager and goes through `inquiry` for data, no SQL of its own.
+
+`cmd/server` runs one HTTP server on `127.0.0.1:8080`. Each service with HTTP routes exposes `Routes()` and is mounted under its own prefix (`/gateway`, later `/inbox`).
 
 Per message: resolve tenant → load the tenant's recent history → historic agent matches an existing inquiry or returns null → categorizer (new inquiries only) → main agent replies and may call the create-maintenance-case tool → save → send.
 

@@ -404,4 +404,4 @@ Value of this is that it shows a working demo of the app so decision comes from 
 
 ### Notes
 - For simplicity I will build all services in one binary as a separate package and let them communicate over interfaces instead of HTTP calls.
-- Will build a development message endpoint before implementing Telegram bot feature so I can test the main flow first: `POST /dev/inbound {telegram_user_id, text}`
+- Will build a development message endpoint before implementing Telegram bot feature so I can test the main flow first: `POST /gateway/inbound {telegram_user_id, text}`
