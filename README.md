@@ -2,14 +2,16 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server currently accepts and logs development messages. The agent flow, Telegram polling and the web inbox are not built yet.
+**Status:** in progress. The server currently accepts and logs development messages, and the inquiry service can store and read inquiries but nothing calls it yet. The agent flow, Telegram polling and the web inbox are not built yet.
 
 ## Setup
 
 Requires Go 1.27+ and Docker.
 
 ```sh
-docker compose up -d      # from the repo root: Postgres, migrations, pgAdmin
+cp .env.example .env      # from the repo root
+direnv allow              # or, in each terminal: set -a; source .env; set +a
+docker compose up -d      # Postgres, migrations, pgAdmin
 cd backend
 go run ./cmd/server       # http://127.0.0.1:8080
 ```
@@ -21,7 +23,7 @@ curl -i http://127.0.0.1:8080/gateway/inbound \
   -d '{"telegram_user_id": 1001, "text": "kitchen tap is leaking"}'
 ```
 
-pgAdmin runs on http://localhost:5050. Its login and the database credentials are in `compose.yml`.
+pgAdmin runs on http://localhost:5050. Its login is in `compose.yml`; the database credentials are in `.env`.
 
 ## Configuration
 
@@ -31,8 +33,9 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | --- | --- | --- |
 | `env` | `RELTIX_ENV` | `dev` (or `prod`) |
 | `http.addr` | `RELTIX_HTTP__ADDR` | `127.0.0.1:8080` |
+| `inquiry.database_url` | `RELTIX_INQUIRY__DATABASE_URL` | none, required |
 
-Secrets are read from the environment only.
+Secrets are read from the environment only. The server connects as `reltix_app`, which is subject to row-level security, and refuses to start as a user that bypasses it. `POSTGRES_*` in `.env` is the admin user, for Docker Compose and the tests.
 
 ## Tests
 
@@ -40,6 +43,8 @@ Secrets are read from the environment only.
 cd backend
 go test ./...
 ```
+
+The inquiry tests need the Postgres container and the variables from `.env`; without the variables they are skipped.
 
 ## Simulated integrations
 

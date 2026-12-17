@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/ShapedTime/reltix-case-study/backend/internal/config"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
 )
 
@@ -16,6 +18,12 @@ func main() {
 	cfg, err := config.Load("config.yml")
 	if err != nil {
 		slog.Error("load config", "err", err)
+		os.Exit(1)
+	}
+
+	// TODO: pass the service to the orchestrator and the inbox.
+	if _, err := inquiry.New(context.Background(), cfg.Inquiry); err != nil {
+		slog.Error("start inquiry service", "err", err)
 		os.Exit(1)
 	}
 

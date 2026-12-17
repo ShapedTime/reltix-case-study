@@ -1,4 +1,4 @@
--- Superusers bypass row-level security, so the server switches to this role when it connects.
+-- Superusers bypass row-level security, so the server connects as this role.
 CREATE ROLE reltix_app NOLOGIN;
 
 GRANT USAGE ON SCHEMA inquiry, platform TO reltix_app;

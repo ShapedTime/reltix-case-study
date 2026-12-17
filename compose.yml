@@ -1,13 +1,14 @@
 # Local development only: the credentials are throwaway and ports bind to localhost.
+# The database credentials come from .env.
 name: reltix
 
 services:
   postgres:
     image: postgres:18-alpine
     environment:
-      POSTGRES_USER: reltix
-      POSTGRES_PASSWORD: reltix
-      POSTGRES_DB: reltix
+      POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+      POSTGRES_DB: ${POSTGRES_DB:?copy .env.example to .env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -15,7 +16,7 @@ services:
       - postgres-data:/var/lib/postgresql
     healthcheck:
       # -h forces TCP: the temporary server used during first-time init only listens on the socket
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "reltix", "-d", "reltix"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER}", "-d", "${POSTGRES_DB}"]
       interval: 2s
       timeout: 3s
       retries: 15
@@ -37,7 +38,7 @@ services:
     image: migrate/migrate:v4.20.1
     volumes:
       - ./db-scripts/migrations:/migrations:ro
-    command: ["-path", "/migrations", "-database", "postgres://reltix:reltix@postgres:5432/reltix?sslmode=disable", "up"]
+    command: ["-path", "/migrations", "-database", "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable", "up"]
     depends_on:
       postgres:
         condition: service_healthy

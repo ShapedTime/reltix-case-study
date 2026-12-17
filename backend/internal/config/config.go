@@ -13,6 +13,7 @@ import (
 	"github.com/knadh/koanf/v2"
 
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
 )
 
 const envPrefix = "RELTIX_"
@@ -28,6 +29,7 @@ type Config struct {
 	Env     Environment    `koanf:"env"`
 	HTTP    HTTP           `koanf:"http"`
 	Gateway gateway.Config `koanf:"gateway"`
+	Inquiry inquiry.Config `koanf:"inquiry"`
 }
 
 type HTTP struct {

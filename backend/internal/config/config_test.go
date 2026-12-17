@@ -60,6 +60,19 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadReadsDatabaseURLFromEnvironment(t *testing.T) {
+	const want = "postgres://user:secret@localhost:5432/db?sslmode=disable"
+	t.Setenv("RELTIX_INQUIRY__DATABASE_URL", want)
+
+	cfg, err := Load(writeConfig(t, devYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Inquiry.DatabaseURL != want {
+		t.Errorf("Inquiry.DatabaseURL = %q, want %q", cfg.Inquiry.DatabaseURL, want)
+	}
+}
+
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	tests := []struct {
 		name string
