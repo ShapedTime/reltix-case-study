@@ -24,7 +24,7 @@ SOLID and DRY, but KISS and YAGNI win when they conflict. This is a demo:
 Not scaffolded yet: no `go.mod` or frontend package. Update this section as they land.
 
 ```sh
-docker compose up -d                                # Postgres :5432, pgAdmin :5050, from the repo root
+docker compose up -d                                # Postgres :5432, pgAdmin :5050, applies db-scripts/migrations; from the repo root
 # from backend/
 go run ./cmd/server
 go vet ./...
