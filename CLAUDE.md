@@ -45,3 +45,7 @@ The existing platform is stubbed in Postgres (`platform` schema). Case status is
 - Prompts contain only the current tenant's data.
 - On LLM failure, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox.
 - An unknown sender gets a generic reply.
+
+## Working with me
+
+Never assume anything or make a judgment call on your own. When something is unclear or has more than one reasonable answer, ask first.

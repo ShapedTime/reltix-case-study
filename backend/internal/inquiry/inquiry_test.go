@@ -45,13 +45,9 @@ func TestCreateAppendGet(t *testing.T) {
 			t.Errorf("LastMessageAt = %v, want later than %v", got.LastMessageAt, created.LastMessageAt)
 		}
 
-		var thread []string
-		for _, m := range got.Messages {
-			thread = append(thread, string(m.Author)+": "+m.Body)
-		}
 		want := []string{"tenant: kitchen tap is leaking", "bot: since when?", "manager: I'll send someone"}
-		if !slices.Equal(thread, want) {
-			t.Errorf("messages as %s = %q, want %q", name, thread, want)
+		if msgs := thread(got); !slices.Equal(msgs, want) {
+			t.Errorf("messages as %s = %q, want %q", name, msgs, want)
 		}
 	}
 }
@@ -134,6 +130,57 @@ func TestListByManager(t *testing.T) {
 	}
 }
 
+func TestListByTenant(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	tenantA, tenantB, newTenant := db.addTenant(manager), db.addTenant(manager), db.addTenant(manager)
+
+	create := func(tenant uuid.UUID, text string) uuid.UUID {
+		t.Helper()
+		inq, err := svc.Create(t.Context(), tenant, CategoryRepair, text)
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		return inq.ID
+	}
+	tap := create(tenantA, "kitchen tap is leaking")
+	create(tenantA, "heating is off")
+	create(tenantA, "door is stuck")
+	create(tenantB, "window is broken")
+	// A new message makes the oldest inquiry the newest.
+	if _, err := svc.AppendMessage(t.Context(), AsTenant(tenantA), tap, AuthorBot, "since when?"); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	all := [][]string{
+		{"tenant: kitchen tap is leaking", "bot: since when?"},
+		{"tenant: door is stuck"},
+		{"tenant: heating is off"},
+	}
+	for name, tt := range map[string]struct {
+		tenant uuid.UUID
+		limit  int
+		want   [][]string
+	}{
+		"no limit":          {tenantA, 0, all},
+		"limit":             {tenantA, 2, all[:2]},
+		"limit above count": {tenantA, 10, all},
+		"no inquiries":      {newTenant, 0, nil},
+	} {
+		inqs, err := svc.ListByTenant(t.Context(), tt.tenant, tt.limit)
+		if err != nil {
+			t.Fatalf("%s: ListByTenant: %v", name, err)
+		}
+		var got [][]string
+		for _, inq := range inqs {
+			got = append(got, thread(inq))
+		}
+		if !slices.EqualFunc(got, tt.want, slices.Equal) {
+			t.Errorf("%s: ListByTenant = %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
 // Row-level security must hold even if a query forgets its filter.
 func TestRowSecurityAppliesToConnection(t *testing.T) {
 	svc, db := setup(t)
@@ -178,6 +225,15 @@ func TestNewRejectsUserThatBypassesRowSecurity(t *testing.T) {
 	if _, err := New(t.Context(), Config{DatabaseURL: adminURL}); err == nil {
 		t.Error("New succeeded, want an error")
 	}
+}
+
+// thread returns the inquiry's messages as "author: body".
+func thread(inq Inquiry) []string {
+	var msgs []string
+	for _, m := range inq.Messages {
+		msgs = append(msgs, string(m.Author)+": "+m.Body)
+	}
+	return msgs
 }
 
 // databaseURLs returns the server's URL and the same one for the admin user. It

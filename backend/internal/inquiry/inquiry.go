@@ -112,31 +112,19 @@ func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid
 
 // Get returns an inquiry within the scope, with its messages.
 func (s *Service) Get(ctx context.Context, scope Scope, inquiryID uuid.UUID) (Inquiry, error) {
-	var inq Inquiry
+	var inqs []Inquiry
 	err := s.withScope(ctx, scope, func(tx pgx.Tx) error {
-		rows, _ := tx.Query(ctx,
-			`SELECT `+inquiryColumns+`
-			 FROM inquiry.inquiries i
-			 WHERE `+scope.filter+` AND i.id = $2`,
-			scope.id, inquiryID)
 		var err error
-		if inq, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry]); err != nil {
-			return notFound(err)
-		}
-
-		rows, _ = tx.Query(ctx,
-			`SELECT `+messageColumns+`
-			 FROM inquiry.inquiry_messages m
-			 WHERE m.tenant_id = $1 AND m.inquiry_id = $2
-			 ORDER BY m.created_at`,
-			inq.TenantID, inq.ID)
-		inq.Messages, err = pgx.CollectRows(rows, pgx.RowToStructByName[Message])
+		inqs, err = selectWithMessages(ctx, tx, scope, `AND i.id = $2`, inquiryID)
 		return err
 	})
+	if err == nil && len(inqs) == 0 {
+		err = ErrNotFound
+	}
 	if err != nil {
 		return Inquiry{}, fmt.Errorf("get inquiry: %w", err)
 	}
-	return inq, nil
+	return inqs[0], nil
 }
 
 // ListByManager returns the inquiries of the manager's tenants: those that need
@@ -157,6 +145,67 @@ func (s *Service) ListByManager(ctx context.Context, managerID uuid.UUID) ([]Inq
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list inquiries: %w", err)
+	}
+	return inqs, nil
+}
+
+// ListByTenant returns the tenant's inquiries with all their messages, by latest
+// message, newest first. limit caps the number of inquiries; 0 returns all.
+func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]Inquiry, error) {
+	var inqs []Inquiry
+	scope := AsTenant(tenantID)
+	err := s.withScope(ctx, scope, func(tx pgx.Tx) error {
+		var err error
+		inqs, err = selectWithMessages(ctx, tx, scope,
+			`ORDER BY i.last_message_at DESC LIMIT NULLIF($2, 0)`, limit)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list inquiries: %w", err)
+	}
+	return inqs, nil
+}
+
+// selectWithMessages returns the inquiries within the scope, each with its
+// messages oldest first, by latest message, newest first. rest ends the query
+// that selects the inquiries, with arg as $2; the messages are joined to its
+// result, so a limit there counts inquiries.
+func selectWithMessages(ctx context.Context, tx pgx.Tx, scope Scope, rest string, arg any) ([]Inquiry, error) {
+	// One row per message. The message columns are renamed so they don't
+	// clash with the inquiry's.
+	type row struct {
+		Inquiry
+		MessageID        uuid.UUID `db:"message_id"`
+		MessageAuthor    Author    `db:"message_author"`
+		MessageBody      string    `db:"message_body"`
+		MessageCreatedAt time.Time `db:"message_created_at"`
+	}
+	rows, _ := tx.Query(ctx,
+		`SELECT `+inquiryColumns+`,
+		        m.id AS message_id, m.author AS message_author,
+		        m.body AS message_body, m.created_at AS message_created_at
+		 FROM (SELECT * FROM inquiry.inquiries i WHERE `+scope.filter+` `+rest+`) i
+		 JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+		 ORDER BY i.last_message_at DESC, i.id, m.created_at`,
+		scope.id, arg)
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByName[row])
+	if err != nil {
+		return nil, err
+	}
+
+	// The rows of one inquiry are next to each other.
+	var inqs []Inquiry
+	for _, r := range found {
+		if len(inqs) == 0 || inqs[len(inqs)-1].ID != r.ID {
+			inqs = append(inqs, r.Inquiry)
+		}
+		last := &inqs[len(inqs)-1]
+		last.Messages = append(last.Messages, Message{
+			ID:        r.MessageID,
+			Author:    r.MessageAuthor,
+			Body:      r.MessageBody,
+			CreatedAt: r.MessageCreatedAt,
+		})
 	}
 	return inqs, nil
 }
