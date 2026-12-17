@@ -33,6 +33,15 @@ services:
       postgres:
         condition: service_healthy
 
+  migrate:
+    image: migrate/migrate:v4.20.1
+    volumes:
+      - ./db-scripts/migrations:/migrations:ro
+    command: ["-path", "/migrations", "-database", "postgres://reltix:reltix@postgres:5432/reltix?sslmode=disable", "up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   pgadmin-data:
