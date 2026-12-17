@@ -1,0 +1,38 @@
+# Local development only: the credentials are throwaway and ports bind to localhost.
+name: reltix
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: reltix
+      POSTGRES_PASSWORD: reltix
+      POSTGRES_DB: reltix
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # 18+ images keep data in a versioned subdirectory, so mount the parent, not .../data
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # -h forces TCP: the temporary server used during first-time init only listens on the socket
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "reltix", "-d", "reltix"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  pgadmin:
+    image: dpage/pgadmin4:9.20
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "127.0.0.1:5050:80"
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  pgadmin-data:
