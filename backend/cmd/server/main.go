@@ -49,6 +49,8 @@ func main() {
 	gw := gateway.New(cfg.Gateway, inquirySvc.ExternalPlatformStub, orchestratorSvc)
 	inboxSvc := inbox.New(cfg.Inbox, inquirySvc.ExternalPlatformStub, inquirySvc)
 
+	go gw.Poll(context.Background())
+
 	mux := http.NewServeMux()
 	gw.RegisterRoutes(router.NewGroup(mux, "/gateway"))
 	inboxSvc.RegisterRoutes(router.NewGroup(mux, "/inbox"))

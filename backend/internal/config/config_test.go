@@ -73,6 +73,18 @@ func TestLoadReadsDatabaseURLFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadReadsTelegramBotTokenFromEnvironment(t *testing.T) {
+	t.Setenv("RELTIX_GATEWAY__TELEGRAM_BOT_TOKEN", "secret")
+
+	cfg, err := Load(writeConfig(t, devYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Gateway.TelegramBotToken != "secret" {
+		t.Errorf("Gateway.TelegramBotToken = %q, want secret", cfg.Gateway.TelegramBotToken)
+	}
+}
+
 func TestLoadReadsLLMSettingsFromEnvironment(t *testing.T) {
 	t.Setenv("RELTIX_LLM__API_KEY", "secret")
 	t.Setenv("RELTIX_AGENT__INQUIRY_SUMMARY__MODEL", "test-model")

@@ -74,6 +74,7 @@ func TestInbound(t *testing.T) {
 		{name: "blank text", method: http.MethodPost, body: `{"telegram_user_id": 1001, "text": "  "}`, want: http.StatusBadRequest},
 		{name: "wrong method", method: http.MethodGet, want: http.StatusMethodNotAllowed},
 		{name: "unknown sender", method: http.MethodPost, body: `{"telegram_user_id": 2002, "text": "hi"}`, want: http.StatusOK, wantBody: unknownSenderReply},
+		{name: "start command", method: http.MethodPost, body: `{"telegram_user_id": 1001, "text": "/start"}`, want: http.StatusOK, wantBody: greetingReply},
 		{name: "tenant lookup fails", method: http.MethodPost, body: valid, tenantsErr: errors.New("database down"), want: http.StatusInternalServerError},
 	}
 

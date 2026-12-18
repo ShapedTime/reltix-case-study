@@ -37,7 +37,7 @@ INSERT INTO inquiry.inquiries (id, reference, tenant_id, category, status, maint
   -- Lukas Weber: cold radiator, visit scheduled
   ('c0000000-0000-4000-8000-000000000005', 'R-26-0905', 'b0000000-0000-4000-8000-000000000004',
    'repair', 'bot_handling', 'e0000000-0000-4000-8000-000000000002', NULL),
-  -- Deniz Yilmaz: extractor fan, visit not scheduled yet
+  -- Aghateymur Hasanzade: extractor fan, visit not scheduled yet
   ('c0000000-0000-4000-8000-000000000006', 'R-26-0906', 'b0000000-0000-4000-8000-000000000002',
    'repair', 'bot_handling', 'e0000000-0000-4000-8000-000000000003', NULL),
   -- Clara Vogel: asks about a repair the bot can't find
@@ -130,7 +130,7 @@ INSERT INTO inquiry.inquiry_messages (inquiry_id, tenant_id, direction, author, 
    'The repair visit for your bedroom radiator is scheduled for ' || to_char(current_date + 1, 'FMDD FMMonth') || '.',
    now() - interval '4 hours' + interval '1 minute'),
 
-  -- Deniz Yilmaz: extractor fan
+  -- Aghateymur Hasanzade: extractor fan
   ('c0000000-0000-4000-8000-000000000006', 'b0000000-0000-4000-8000-000000000002', 'in', 'tenant',
    'The fan in my bathroom has become really loud.',
    now() - interval '1 day'),

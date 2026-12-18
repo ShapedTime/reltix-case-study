@@ -54,6 +54,7 @@ services:
       # Same user as in .env.example, but with the host name inside the Compose network.
       RELTIX_INQUIRY__DATABASE_URL: postgres://reltix_app:reltix_app@postgres:5432/${POSTGRES_DB}?sslmode=disable
       RELTIX_LLM__API_KEY: ${RELTIX_LLM__API_KEY}
+      RELTIX_GATEWAY__TELEGRAM_BOT_TOKEN: ${RELTIX_GATEWAY__TELEGRAM_BOT_TOKEN:-}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

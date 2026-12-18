@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one, but nothing calls them yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow and Telegram polling are not built yet.
+**Status:** in progress. The server receives messages from a Telegram bot or the development endpoint, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, so tenants get no answer. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one, but nothing calls them yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow is not built yet.
 
 ## Setup
 
@@ -56,6 +56,21 @@ curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:80
 
 pgAdmin runs on http://localhost:5050. Its login is in `compose.yml`; the database credentials are in `.env`.
 
+### Telegram bot
+
+Optional. Without a token the server runs but doesn't poll Telegram.
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and choose a name and a username ending in `bot`. Then send `/setjoingroups`, pick the bot and choose Disable: the server ignores group chats.
+2. Set `RELTIX_GATEWAY__TELEGRAM_BOT_TOKEN` in `.env` to the token you got, and run `docker compose up -d backend` (`restart` doesn't pick up changes to `.env`). Run only one server per bot.
+3. Open `https://t.me/<bot username>`, press Start and send a message. You get the generic reply for unknown senders, and `docker compose logs backend` shows your `telegram_user_id`.
+4. Link your account to a demo tenant, here Aghateymur Hasanzade (1002):
+
+   ```sh
+   docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE platform.tenants SET telegram_user_id = <your id> WHERE telegram_user_id = 1002"'
+   ```
+
+Your next message is logged as `message accepted`.
+
 ## Configuration
 
 Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment variables, using `__` between levels:
@@ -65,6 +80,7 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | `env` | `RELTIX_ENV` | `dev` (or `prod`) |
 | `http.addr` | `RELTIX_HTTP__ADDR` | `127.0.0.1:8080` |
 | `inbox.frontend_origin` | `RELTIX_INBOX__FRONTEND_ORIGIN` | `http://localhost:5173` |
+| `gateway.telegram_bot_token` | `RELTIX_GATEWAY__TELEGRAM_BOT_TOKEN` | none, optional (no polling without it) |
 | `inquiry.database_url` | `RELTIX_INQUIRY__DATABASE_URL` | none, required |
 | `llm.api_key` | `RELTIX_LLM__API_KEY` | none, required (Anthropic API key) |
 | `agent.inquiry_summary.model` | `RELTIX_AGENT__INQUIRY_SUMMARY__MODEL` | `claude-haiku-5-5` |
