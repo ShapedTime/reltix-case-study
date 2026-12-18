@@ -28,7 +28,7 @@ func (s Scope) isManager() bool {
 }
 
 // withScope runs fn in a transaction that row-level security limits to the scope.
-func (s *Service) withScope(ctx context.Context, scope Scope, fn func(pgx.Tx) error) error {
+func (s *Service) withScope(ctx context.Context, scope Scope, fn func(store) error) error {
 	// The settings are read by the row-level security policies.
 	var setting string
 	var id uuid.UUID
@@ -46,6 +46,6 @@ func (s *Service) withScope(ctx context.Context, scope Scope, fn func(pgx.Tx) er
 		if _, err := tx.Exec(ctx, `SELECT set_config($1, $2, true)`, setting, id.String()); err != nil {
 			return err
 		}
-		return fn(tx)
+		return fn(store{tx})
 	})
 }

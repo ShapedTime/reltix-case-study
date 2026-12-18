@@ -1,0 +1,180 @@
+package inquiry
+
+import (
+	"context"
+	"errors"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// store runs the package's SQL in one scoped transaction. Service.withScope
+// hands one to its callback.
+type store struct{ tx pgx.Tx }
+
+// insertInquiry adds an inquiry without messages. An empty category is stored
+// as NULL.
+func (db store) insertInquiry(ctx context.Context, tenantID uuid.UUID, category Category) (Inquiry, error) {
+	rows, _ := db.tx.Query(ctx, `
+		INSERT INTO inquiry.inquiries (tenant_id, category)
+		VALUES ($1, NULLIF($2, ''))
+		RETURNING id, reference, tenant_id, COALESCE(category, '') AS category,
+		          status, created_at, last_message_at`,
+		tenantID, category)
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry])
+}
+
+// insertMessage adds a message to an inquiry. It doesn't update the inquiry's
+// last_message_at; touchInquiry does.
+func (db store) insertMessage(ctx context.Context, inquiryID, tenantID uuid.UUID, direction string, author Author, body string) (Message, error) {
+	rows, _ := db.tx.Query(ctx, `
+		INSERT INTO inquiry.inquiry_messages (inquiry_id, tenant_id, direction, author, body)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, author, body, created_at`,
+		inquiryID, tenantID, direction, author, body)
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Message])
+}
+
+// touchInquiry sets the inquiry's last_message_at to now and returns its tenant.
+// It returns ErrNotFound if the inquiry is not within the scope.
+func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID) (uuid.UUID, error) {
+	var tenantID uuid.UUID
+	var err error
+	if scope.isManager() {
+		err = db.tx.QueryRow(ctx, `
+			UPDATE inquiry.inquiries
+			SET last_message_at = now(), updated_at = now()
+			WHERE id = $1
+			  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
+			RETURNING tenant_id`,
+			inquiryID, scope.managerID).Scan(&tenantID)
+	} else {
+		err = db.tx.QueryRow(ctx, `
+			UPDATE inquiry.inquiries
+			SET last_message_at = now(), updated_at = now()
+			WHERE id = $1
+			  AND tenant_id = $2
+			RETURNING tenant_id`,
+			inquiryID, scope.tenantID).Scan(&tenantID)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil(), ErrNotFound
+	}
+	return tenantID, err
+}
+
+// selectInquiry returns an inquiry with its messages. It returns ErrNotFound if
+// the inquiry is not within the scope.
+func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID) (Inquiry, error) {
+	var rows pgx.Rows
+	if scope.isManager() {
+		rows, _ = db.tx.Query(ctx, `
+			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
+			       i.status, i.created_at, i.last_message_at,
+			       m.id         AS message_id,
+			       m.author     AS message_author,
+			       m.body       AS message_body,
+			       m.created_at AS message_created_at
+			FROM inquiry.inquiries i
+			JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+			WHERE i.id = $1
+			  AND i.tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
+			ORDER BY m.created_at`,
+			inquiryID, scope.managerID)
+	} else {
+		rows, _ = db.tx.Query(ctx, `
+			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
+			       i.status, i.created_at, i.last_message_at,
+			       m.id         AS message_id,
+			       m.author     AS message_author,
+			       m.body       AS message_body,
+			       m.created_at AS message_created_at
+			FROM inquiry.inquiries i
+			JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+			WHERE i.id = $1
+			  AND i.tenant_id = $2
+			ORDER BY m.created_at`,
+			inquiryID, scope.tenantID)
+	}
+	inqs, err := collectWithMessages(rows)
+	if err != nil {
+		return Inquiry{}, err
+	}
+	if len(inqs) == 0 {
+		return Inquiry{}, ErrNotFound
+	}
+	return inqs[0], nil
+}
+
+// selectInquiriesByManager returns the inquiries of the manager's tenants,
+// without messages: those that need the manager first, then by latest message.
+func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
+	rows, _ := db.tx.Query(ctx, `
+		SELECT id, reference, tenant_id, COALESCE(category, '') AS category,
+		       status, created_at, last_message_at
+		FROM inquiry.inquiries
+		WHERE tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
+		ORDER BY (status = 'needs_manager') DESC, last_message_at DESC`,
+		managerID)
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Inquiry])
+}
+
+// selectInquiriesByTenant returns the tenant's inquiries with their messages,
+// by latest message, newest first. limit caps the number of inquiries; 0
+// returns all.
+func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]Inquiry, error) {
+	rows, _ := db.tx.Query(ctx, `
+		SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
+		       i.status, i.created_at, i.last_message_at,
+		       m.id         AS message_id,
+		       m.author     AS message_author,
+		       m.body       AS message_body,
+		       m.created_at AS message_created_at
+		-- Limit the inquiries before joining, so the limit counts inquiries, not messages.
+		FROM (
+		  SELECT *
+		  FROM inquiry.inquiries
+		  WHERE tenant_id = $1
+		  ORDER BY last_message_at DESC
+		  LIMIT NULLIF($2, 0) -- LIMIT NULL means no limit
+		) i
+		JOIN inquiry.inquiry_messages m ON m.tenant_id = i.tenant_id AND m.inquiry_id = i.id
+		ORDER BY i.last_message_at DESC, i.id, m.created_at`,
+		tenantID, limit)
+	return collectWithMessages(rows)
+}
+
+// collectWithMessages reads rows of inquiries joined with their messages, one
+// row per message, into inquiries that each hold their messages. The query
+// selects the inquiry columns and the message columns as message_id,
+// message_author, message_body and message_created_at, and returns the rows of
+// one inquiry next to each other.
+func collectWithMessages(rows pgx.Rows) ([]Inquiry, error) {
+	type row struct {
+		Inquiry
+		MessageID        uuid.UUID `db:"message_id"`
+		MessageAuthor    Author    `db:"message_author"`
+		MessageBody      string    `db:"message_body"`
+		MessageCreatedAt time.Time `db:"message_created_at"`
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByName[row])
+	if err != nil {
+		return nil, err
+	}
+
+	var inqs []Inquiry
+	for _, r := range found {
+		if len(inqs) == 0 || inqs[len(inqs)-1].ID != r.ID {
+			inqs = append(inqs, r.Inquiry)
+		}
+		last := &inqs[len(inqs)-1]
+		last.Messages = append(last.Messages, Message{
+			ID:        r.MessageID,
+			Author:    r.MessageAuthor,
+			Body:      r.MessageBody,
+			CreatedAt: r.MessageCreatedAt,
+		})
+	}
+	return inqs, nil
+}

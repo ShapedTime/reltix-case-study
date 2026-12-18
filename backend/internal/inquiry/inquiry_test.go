@@ -199,8 +199,8 @@ func TestRowSecurityAppliesToConnection(t *testing.T) {
 		t.Errorf("%d rows visible without a scope, want 0", visible)
 	}
 
-	err = svc.withScope(t.Context(), AsTenant(tenantB), func(tx pgx.Tx) error {
-		return tx.QueryRow(t.Context(), unfiltered).Scan(&visible)
+	err = svc.withScope(t.Context(), AsTenant(tenantB), func(db store) error {
+		return db.tx.QueryRow(t.Context(), unfiltered).Scan(&visible)
 	})
 	if err != nil {
 		t.Fatal(err)
