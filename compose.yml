@@ -43,6 +43,42 @@ services:
       postgres:
         condition: service_healthy
 
+  backend:
+    image: golang:1.27-alpine
+    init: true # go run doesn't stop on SIGTERM when it is PID 1
+    working_dir: /app
+    command: ["go", "run", "./cmd/server"]
+    environment:
+      # All interfaces inside the container; the port below is still published on localhost only.
+      RELTIX_HTTP__ADDR: 0.0.0.0:8080
+      # Same user as in .env.example, but with the host name inside the Compose network.
+      RELTIX_INQUIRY__DATABASE_URL: postgres://reltix_app:reltix_app@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      RELTIX_LLM__API_KEY: ${RELTIX_LLM__API_KEY}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./backend:/app:ro
+      - go-modules:/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    image: node:24-alpine
+    init: true
+    working_dir: /app
+    command: ["sh", "-c", "npm ci && npm run dev -- --host"]
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./frontend:/app
+      # Hides the host's node_modules, whose native packages are for the host's OS
+      - frontend-node-modules:/app/node_modules
+
 volumes:
   postgres-data:
   pgadmin-data:
+  go-modules:
+  go-build-cache:
+  frontend-node-modules:

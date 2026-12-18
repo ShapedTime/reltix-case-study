@@ -6,14 +6,27 @@ A tenant reports a repair to a Telegram bot and asks for its status; a property 
 
 ## Setup
 
-Requires Go 1.27+, Node 22.12+ and Docker.
+Requires Docker.
 
 ```sh
 cp .env.example .env      # from the repo root; set RELTIX_LLM__API_KEY in it
-direnv allow              # or, in each terminal: set -a; source .env; set +a
-docker compose up -d      # Postgres, migrations with demo data, pgAdmin
+docker compose up -d      # Postgres, migrations with demo data, pgAdmin, server, frontend
+```
+
+Open the inbox on http://localhost:5173. The server runs on http://127.0.0.1:8080. The first start downloads dependencies and compiles, so the inbox can fail to load at first; follow it with `docker compose logs -f backend frontend`.
+
+The containers run the mounted source. The frontend reloads after a change; the server needs `docker compose restart backend`.
+
+### Without Docker for the server and frontend
+
+Requires Go 1.27+ and Node 22.12+. Docker still runs the database:
+
+```sh
+docker compose stop backend frontend    # if they are running: they use the same ports
+docker compose up -d migrate pgadmin    # also starts Postgres
+direnv allow                            # or, in each terminal: set -a; source .env; set +a
 cd backend
-go run ./cmd/server       # http://127.0.0.1:8080
+go run ./cmd/server
 ```
 
 Then start the frontend in another terminal, from the repo root:
@@ -21,8 +34,10 @@ Then start the frontend in another terminal, from the repo root:
 ```sh
 cd frontend
 npm install
-npm run dev               # http://localhost:5173
+npm run dev
 ```
+
+### Try it
 
 Send a message as a tenant, without Telegram (only available when `env` is `dev`):
 
@@ -56,6 +71,8 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | `agent.inquiry_summary.max_tokens` | `RELTIX_AGENT__INQUIRY_SUMMARY__MAX_TOKENS` | `16000` |
 | `agent.inquiry_summary.effort` | `RELTIX_AGENT__INQUIRY_SUMMARY__EFFORT` | the model's default (or `low` … `max`) |
 
+In Docker, the server only gets the variables listed under `backend` in `compose.yml`; add any other override there.
+
 Secrets are read from the environment only. The server connects as `reltix_app`, which is subject to row-level security, and refuses to start as a user that bypasses it. `POSTGRES_*` in `.env` is the admin user, for Docker Compose and the tests.
 
 ## Tests
@@ -65,7 +82,7 @@ cd backend
 go test ./...
 ```
 
-The inquiry tests need the Postgres container and the variables from `.env`; without the variables they are skipped.
+Requires Go 1.27+. The inquiry tests need the Postgres container and the variables from `.env`; without the variables they are skipped.
 
 ## Simulated integrations
 
