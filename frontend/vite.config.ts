@@ -12,7 +12,7 @@ export default defineConfig({
   preview: server,
   build: {
     rolldownOptions: {
-      input: ['./index.html', './inbox.html'],
+      input: ['./index.html', './inbox.html', './inquiry.html'],
     },
   },
 })

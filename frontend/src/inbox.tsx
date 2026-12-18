@@ -2,20 +2,8 @@ import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { listInquiries, type Inquiry, type Manager } from './api'
+import { categoryLabels, formatTime, statusLabels } from './inquiry-format'
 import { loadManager } from './selected-manager'
-
-const categoryLabels: Record<Inquiry['category'], string> = {
-  repair: 'Repair',
-  general_info: 'General info',
-  '': 'Not categorized',
-}
-
-const statusLabels: Record<Inquiry['status'], string> = {
-  bot_handling: 'Bot handling',
-  needs_manager: 'Needs manager',
-  waiting_on_tenant: 'Waiting on tenant',
-  resolved: 'Resolved',
-}
 
 function Inbox({ manager }: { manager: Manager }) {
   const [inquiries, setInquiries] = useState<Inquiry[]>()
@@ -60,7 +48,11 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
         <tbody className="divide-y divide-gray-200">
           {inquiries.map((inquiry) => (
             <tr key={inquiry.id} className={inquiry.status === 'needs_manager' ? 'bg-amber-50 font-medium' : ''}>
-              <td className="px-4 py-3">{inquiry.tenant_name}</td>
+              <td className="px-4 py-3">
+                <a className="text-blue-700 hover:underline" href={`/inquiry.html?id=${inquiry.id}`}>
+                  {inquiry.tenant_name}
+                </a>
+              </td>
               <td className="px-4 py-3">{inquiry.reference}</td>
               <td className="px-4 py-3">{categoryLabels[inquiry.category]}</td>
               <td className="px-4 py-3">{statusLabels[inquiry.status]}</td>
@@ -71,10 +63,6 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
       </table>
     </div>
   )
-}
-
-function formatTime(time: string) {
-  return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 const manager = loadManager()
