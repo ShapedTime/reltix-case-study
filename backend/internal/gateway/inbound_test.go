@@ -43,9 +43,8 @@ type fakeOrchestrator struct {
 
 type ingested struct{ tenantID, text string }
 
-func (f *fakeOrchestrator) IngestInboundMessage(tenantID string, text string) error {
+func (f *fakeOrchestrator) IngestInboundMessage(tenantID string, text string) {
 	f.calls = append(f.calls, ingested{tenantID, text})
-	return f.err
 }
 
 func newHandler(cfg Config, tenants TenantRecordsProvider, orchestrator Orchestrator) http.Handler {
@@ -76,7 +75,6 @@ func TestInbound(t *testing.T) {
 		{name: "wrong method", method: http.MethodGet, want: http.StatusMethodNotAllowed},
 		{name: "unknown sender", method: http.MethodPost, body: `{"telegram_user_id": 2002, "text": "hi"}`, want: http.StatusOK, wantBody: unknownSenderReply},
 		{name: "tenant lookup fails", method: http.MethodPost, body: valid, tenantsErr: errors.New("database down"), want: http.StatusInternalServerError},
-		{name: "orchestrator fails", method: http.MethodPost, body: valid, orchErr: errors.New("orchestrator down"), want: http.StatusInternalServerError, wantCalls: ingestedValid},
 	}
 
 	for _, tt := range tests {

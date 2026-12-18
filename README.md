@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet, so the inbox stays empty. The rest of the agent flow, Telegram polling and the inbox frontend are not built yet.
+**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet, so the inbox only shows the seeded demo inquiries. The rest of the agent flow, Telegram polling and the inbox frontend are not built yet.
 
 ## Setup
 
@@ -60,7 +60,7 @@ The inquiry tests need the Postgres container and the variables from `.env`; wit
 
 ## Simulated integrations
 
-The existing platform (tenant records, maintenance cases, manager-to-tenant mapping) is stubbed in the `platform` schema in Postgres. Migration 000005 seeds it with two managers and three tenants, with Telegram ids 1001 to 1003.
+The existing platform (tenant records, maintenance cases, manager-to-tenant mapping) is stubbed in the `platform` schema in Postgres. Migrations 000005 and 000006 seed it with two managers and seven tenants, with Telegram ids 1001 to 1007. 000006 also seeds nine inquiries with their messages, dated relative to when it runs.
 
 Manager login is simulated: the inbox trusts the `X-Manager-ID` header, so a caller can claim to be any manager. A real login with JWTs should replace it.
 

@@ -7,7 +7,6 @@ func New() *Service {
 	return &Service{}
 }
 
-func (s *Service) IngestInboundMessage(tenantID string, text string) error {
+func (s *Service) IngestInboundMessage(tenantID string, text string) {
 
-	return nil
 }

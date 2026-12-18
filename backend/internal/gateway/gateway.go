@@ -23,12 +23,7 @@ type TenantRecordsProvider interface {
 
 type Orchestrator interface {
 	// IngestInboundMessage is called when a new message arrives from the gateway.
-	IngestInboundMessage(tenantID string, text string) error
-}
-
-type MessageIngestor interface {
-	// IngestInboundMessage is called when a new message arrives from the gateway.
-	IngestInboundMessage(tenantID string, text string) error
+	IngestInboundMessage(tenantID string, text string)
 }
 
 func New(cfg Config, tenantRecordsProvider TenantRecordsProvider, orchestrator Orchestrator) *Service {
@@ -46,5 +41,9 @@ func (s *Service) RegisterRoutes(r *router.Group) {
 }
 
 func (s *Service) IngestInboundMessage(tenantID string, text string) error {
-	return s.orchestrator.IngestInboundMessage(tenantID, text)
+	// we don't wait for the orchestrator to finish processing the message, we just fire and forget
+	// this would be replaced with queue in a real system, but for this case study we just call the orchestrator directly
+	s.orchestrator.IngestInboundMessage(tenantID, text)
+
+	return nil
 }
