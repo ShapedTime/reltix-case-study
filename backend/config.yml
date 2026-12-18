@@ -4,6 +4,8 @@ env: dev # dev or prod
 http:
   # Keep on localhost in dev: /gateway/inbound lets the caller claim to be any tenant.
   addr: 127.0.0.1:8080
+inbox:
+  frontend_origin: http://localhost:5173 # the only origin browsers may call the inbox API from
 agent:
   inquiry_summary:
     model: claude-haiku-5-5

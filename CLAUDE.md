@@ -2,7 +2,7 @@
 
 Demo slice for a take-home challenge. `README.md` has the overview, setup, commands and configuration; keep it short and update it when any of those change.
 
-Stack: Go with pgx and koanf (config), PostgreSQL, Vite + React. Ask before adding any other dependency or framework, backend or frontend.
+Stack: Go with pgx and koanf (config), PostgreSQL, Vite + React (TypeScript, Tailwind). Ask before adding any other dependency or framework, backend or frontend.
 
 ## Scope
 

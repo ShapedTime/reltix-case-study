@@ -2,11 +2,11 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet, so the inbox only shows the seeded demo inquiries. The rest of the agent flow, Telegram polling and the inbox frontend are not built yet.
+**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow and Telegram polling are not built yet.
 
 ## Setup
 
-Requires Go 1.27+ and Docker.
+Requires Go 1.27+, Node 22.12+ and Docker.
 
 ```sh
 cp .env.example .env      # from the repo root; set RELTIX_LLM__API_KEY in it
@@ -16,6 +16,14 @@ cd backend
 go run ./cmd/server       # http://127.0.0.1:8080
 ```
 
+Then start the frontend in another terminal, from the repo root:
+
+```sh
+cd frontend
+npm install
+npm run dev               # http://localhost:5173
+```
+
 Send a message as a tenant, without Telegram (only available when `env` is `dev`):
 
 ```sh
@@ -23,7 +31,7 @@ curl -i http://127.0.0.1:8080/gateway/inbound \
   -d '{"telegram_user_id": 1001, "text": "kitchen tap is leaking"}'
 ```
 
-Read the inbox as a manager. The other seeded manager's id ends in 2:
+Read the inbox API as a manager. The other seeded manager's id ends in 2:
 
 ```sh
 curl http://127.0.0.1:8080/inbox/managers
@@ -41,6 +49,7 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | --- | --- | --- |
 | `env` | `RELTIX_ENV` | `dev` (or `prod`) |
 | `http.addr` | `RELTIX_HTTP__ADDR` | `127.0.0.1:8080` |
+| `inbox.frontend_origin` | `RELTIX_INBOX__FRONTEND_ORIGIN` | `http://localhost:5173` |
 | `inquiry.database_url` | `RELTIX_INQUIRY__DATABASE_URL` | none, required |
 | `llm.api_key` | `RELTIX_LLM__API_KEY` | none, required (Anthropic API key) |
 | `agent.inquiry_summary.model` | `RELTIX_AGENT__INQUIRY_SUMMARY__MODEL` | `claude-haiku-5-5` |

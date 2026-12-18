@@ -9,7 +9,13 @@ import (
 	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
 )
 
+type Config struct {
+	// FrontendOrigin is the origin browsers may call the inbox from.
+	FrontendOrigin string `koanf:"frontend_origin"`
+}
+
 type Service struct {
+	cfg       Config
 	platform  PlatformRecords
 	inquiries Inquiries
 }
@@ -25,12 +31,13 @@ type Inquiries interface {
 	Get(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID) (inquiry.Inquiry, error)
 }
 
-func New(platform PlatformRecords, inquiries Inquiries) *Service {
-	return &Service{platform: platform, inquiries: inquiries}
+func New(cfg Config, platform PlatformRecords, inquiries Inquiries) *Service {
+	return &Service{cfg: cfg, platform: platform, inquiries: inquiries}
 }
 
 func (s *Service) RegisterRoutes(r *router.Group) {
-	r.HandleFunc("GET /managers", s.handleListManagers)
-	r.HandleFunc("GET /inquiries", s.handleListInquiries)
-	r.HandleFunc("GET /inquiries/{id}", s.handleGetInquiry)
+	r.HandleFunc("GET /managers", s.allowFrontend(s.handleListManagers))
+	r.HandleFunc("GET /inquiries", s.allowFrontend(s.handleListInquiries))
+	r.HandleFunc("GET /inquiries/{id}", s.allowFrontend(s.handleGetInquiry))
+	r.HandleFunc("OPTIONS /", s.allowFrontend(handlePreflight))
 }

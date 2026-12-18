@@ -14,6 +14,7 @@ import (
 
 	"github.com/ShapedTime/reltix-case-study/backend/internal/agent"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/inbox"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/llm"
 )
@@ -32,6 +33,7 @@ type Config struct {
 	HTTP    HTTP           `koanf:"http"`
 	Gateway gateway.Config `koanf:"gateway"`
 	Inquiry inquiry.Config `koanf:"inquiry"`
+	Inbox   inbox.Config   `koanf:"inbox"`
 	LLM     llm.Config     `koanf:"llm"`
 	Agent   agent.Config   `koanf:"agent"`
 }

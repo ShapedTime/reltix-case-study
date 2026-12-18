@@ -130,7 +130,7 @@ func TestInbox(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mux := http.NewServeMux()
-			New(tt.platform, tt.inquiries).RegisterRoutes(router.NewGroup(mux, "/inbox"))
+			New(Config{}, tt.platform, tt.inquiries).RegisterRoutes(router.NewGroup(mux, "/inbox"))
 			req := httptest.NewRequest(tt.method, tt.target, nil)
 			if tt.manager != "" {
 				req.Header.Set("X-Manager-ID", tt.manager)
@@ -147,6 +147,49 @@ func TestInbox(t *testing.T) {
 			}
 			if got := rec.Header().Get("Content-Type"); rec.Code == http.StatusOK && got != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", got)
+			}
+		})
+	}
+}
+
+func TestInboxAllowsFrontendOrigin(t *testing.T) {
+	const origin = "http://localhost:5173"
+
+	tests := []struct {
+		name    string
+		method  string
+		target  string
+		manager string // X-Manager-ID, not sent when empty
+		want    int
+	}{
+		{"preflight for the list", http.MethodOptions, "/inbox/inquiries", "", http.StatusNoContent},
+		{"preflight for an inquiry", http.MethodOptions, "/inbox/inquiries/" + inquiryID.String(), "", http.StatusNoContent},
+		{"managers", http.MethodGet, "/inbox/managers", "", http.StatusOK},
+		{"list", http.MethodGet, "/inbox/inquiries", managerID.String(), http.StatusOK},
+		{"get", http.MethodGet, "/inbox/inquiries/" + inquiryID.String(), managerID.String(), http.StatusOK},
+		{"error response", http.MethodGet, "/inbox/inquiries", "", http.StatusUnauthorized},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			New(Config{FrontendOrigin: origin}, fakePlatform{}, fakeInquiries{}).RegisterRoutes(router.NewGroup(mux, "/inbox"))
+			req := httptest.NewRequest(tt.method, tt.target, nil)
+			if tt.manager != "" {
+				req.Header.Set("X-Manager-ID", tt.manager)
+			}
+			rec := httptest.NewRecorder()
+
+			mux.ServeHTTP(rec, req)
+
+			if rec.Code != tt.want {
+				t.Errorf("status = %d, want %d", rec.Code, tt.want)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+				t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, origin)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "X-Manager-ID" {
+				t.Errorf("Access-Control-Allow-Headers = %q, want X-Manager-ID", got)
 			}
 		})
 	}
