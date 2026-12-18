@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 const (
 	toolInvolveManager        = "involve_manager"
+	toolUpdateCategory        = "update_category"
 	toolCreateMaintenanceCase = "create_maintenance_case"
 	toolCheckMaintenanceCase  = "check_maintenance_case"
 )
@@ -25,10 +27,10 @@ const (
 // asking the model for it afterwards.
 const replyWithAction = " Write your reply to the tenant as text in the same response."
 
-// tools are the tools the main agent can call. None takes an id: calls always
-// apply to the current tenant's inquiry.
-var tools = []llm.Tool{
-	{
+// The tools of the process agent. None takes an id: calls always apply to the
+// current tenant's inquiry.
+var (
+	involveManagerTool = llm.Tool{
 		Name: toolInvolveManager,
 		Description: "Hands the inquiry to the tenant's property manager, who then replies in this conversation. " +
 			"Use it in an emergency, when the tenant asks for a person, or when you can't help with the information you have." +
@@ -44,8 +46,24 @@ var tools = []llm.Tool{
 				string(inquiry.ReasonBotAsked),
 			},
 		}},
-	},
-	{
+	}
+
+	updateCategoryTool = llm.Tool{
+		Name: toolUpdateCategory,
+		Description: "Sets the category of this inquiry, which has none yet. " +
+			"You then get the inquiry again, with the instructions and tools for that category. " +
+			"Use it as soon as the tenant's messages fit a category, without a reply to the tenant.",
+		Parameters: []llm.Parameter{{
+			Name:        "category",
+			Description: "The category that fits the tenant's messages.",
+			Enum: []string{
+				string(inquiry.CategoryRepair),
+				string(inquiry.CategoryGeneralInfo),
+			},
+		}},
+	}
+
+	createMaintenanceCaseTool = llm.Tool{
 		Name: toolCreateMaintenanceCase,
 		Description: "Opens a maintenance case for the repair in this inquiry, so that the property manager can schedule a visit. " +
 			"Use it once you know what is broken, where it is and since when. An inquiry can have only one case." +
@@ -54,16 +72,30 @@ var tools = []llm.Tool{
 			Name:        "description",
 			Description: "What is broken, where and since when, in one or two sentences for the person who does the repair.",
 		}},
-	},
-	{
+	}
+
+	checkMaintenanceCaseTool = llm.Tool{
 		Name: toolCheckMaintenanceCase,
 		Description: "Returns the maintenance case of this inquiry: its description, its status and the date of the visit. " +
 			"The status is open until a visit is scheduled. " +
 			"Use it before you say anything about the progress or date of a repair, because both can change at any time.",
-	},
+	}
+)
+
+// toolsFor returns the tools the process agent can call for an inquiry of the
+// category.
+func toolsFor(category inquiry.Category) []llm.Tool {
+	switch category {
+	case inquiry.CategoryRepair:
+		return []llm.Tool{involveManagerTool, createMaintenanceCaseTool, checkMaintenanceCaseTool}
+	case inquiry.CategoryGeneralInfo:
+		return []llm.Tool{involveManagerTool}
+	default: // no category yet
+		return []llm.Tool{involveManagerTool, updateCategoryTool}
+	}
 }
 
-// ToolEngine runs the main agent's tool calls.
+// ToolEngine runs the process agent's tool calls.
 type ToolEngine struct {
 	inquiries Inquiries
 }
@@ -72,23 +104,31 @@ func NewToolEngine(inquiries Inquiries) *ToolEngine {
 	return &ToolEngine{inquiries: inquiries}
 }
 
-// Run runs the call for the inquiry. The tenant and the inquiry come only from
-// inq, never from the call. needsReply is true if the model must see the result
-// before it can answer the tenant: for lookups, and for calls it got wrong. An
-// error means that the tool failed on our side.
-func (e *ToolEngine) Run(ctx context.Context, inq inquiry.Inquiry, call llm.ToolCall) (result llm.ToolResult, needsReply bool, err error) {
+// Run runs the call for the inquiry, and updates inq if the call escalates it or
+// changes its category. The tenant and the inquiry come only from inq, never from
+// the call. needsReply is true if the model must be asked again before the tenant
+// gets an answer: after lookups, a new category, and calls it got wrong. An error
+// means that the tool failed on our side.
+func (e *ToolEngine) Run(ctx context.Context, inq *inquiry.Inquiry, call llm.ToolCall) (result llm.ToolResult, needsReply bool, err error) {
+	allowed := slices.ContainsFunc(toolsFor(inq.Category), func(tool llm.Tool) bool { return tool.Name == call.Name })
+	if !allowed {
+		return rejected(call, "There is no such tool.")
+	}
+
 	switch call.Name {
 	case toolInvolveManager:
 		return e.involveManager(ctx, inq, call)
+	case toolUpdateCategory:
+		return e.updateCategory(ctx, inq, call)
 	case toolCreateMaintenanceCase:
 		return e.createMaintenanceCase(ctx, inq, call)
 	case toolCheckMaintenanceCase:
 		return e.checkMaintenanceCase(ctx, inq, call)
 	}
-	return rejected(call, "There is no such tool.")
+	return llm.ToolResult{}, false, fmt.Errorf("tool %s is not implemented", call.Name)
 }
 
-func (e *ToolEngine) involveManager(ctx context.Context, inq inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
+func (e *ToolEngine) involveManager(ctx context.Context, inq *inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
 	var args struct {
 		Reason inquiry.EscalationReason `json:"reason"`
 	}
@@ -104,10 +144,32 @@ func (e *ToolEngine) involveManager(ctx context.Context, inq inquiry.Inquiry, ca
 	if err := e.inquiries.Escalate(ctx, inq.TenantID, inq.ID, args.Reason); err != nil {
 		return llm.ToolResult{}, false, fmt.Errorf("%s: %w", call.Name, err)
 	}
+	inq.Status = inquiry.StatusNeedsManager
+	inq.Escalated = true
 	return llm.ToolResult{CallID: call.ID, Content: "The property manager has been asked to take over."}, false, nil
 }
 
-func (e *ToolEngine) createMaintenanceCase(ctx context.Context, inq inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
+func (e *ToolEngine) updateCategory(ctx context.Context, inq *inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
+	var args struct {
+		Category inquiry.Category `json:"category"`
+	}
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return rejected(call, "The arguments are not valid.")
+	}
+	switch args.Category {
+	case inquiry.CategoryRepair, inquiry.CategoryGeneralInfo:
+	default:
+		return rejected(call, "category must be repair or general_info.")
+	}
+
+	if err := e.inquiries.UpdateCategory(ctx, inq.TenantID, inq.ID, args.Category); err != nil {
+		return llm.ToolResult{}, false, fmt.Errorf("%s: %w", call.Name, err)
+	}
+	inq.Category = args.Category
+	return llm.ToolResult{CallID: call.ID, Content: "The category is set."}, true, nil
+}
+
+func (e *ToolEngine) createMaintenanceCase(ctx context.Context, inq *inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
 	var args struct {
 		Description string `json:"description"`
 	}
@@ -136,7 +198,7 @@ type caseResult struct {
 	ScheduledFor string `yaml:"scheduled_for,omitempty"`
 }
 
-func (e *ToolEngine) checkMaintenanceCase(ctx context.Context, inq inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
+func (e *ToolEngine) checkMaintenanceCase(ctx context.Context, inq *inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
 	mc, err := e.inquiries.GetMaintenanceCase(ctx, inq.TenantID, inq.ID)
 	if errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
 		return llm.ToolResult{CallID: call.ID, Content: "This inquiry has no maintenance case."}, true, nil

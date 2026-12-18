@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server receives messages from a Telegram bot or the development endpoint, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, so tenants get no answer. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one. The orchestrator can run the main agent's tool calls (involve a manager, open or check a maintenance case), but the main agent is not built yet. Nothing calls any of these yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow is not built yet.
+**Status:** in progress. The server receives messages from a Telegram bot or the development endpoint, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, so tenants get no answer. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one. The process agent can answer an inquiry with the instructions and tools of its category, and the orchestrator runs its tool calls (involve a manager, set a missing category, open or check a maintenance case). Nothing calls any of these yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow is not built yet.
 
 ## Setup
 
@@ -92,6 +92,9 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | `agent.categorizer.model` | `RELTIX_AGENT__CATEGORIZER__MODEL` | `claude-haiku-5-5` |
 | `agent.categorizer.max_tokens` | `RELTIX_AGENT__CATEGORIZER__MAX_TOKENS` | `16000` |
 | `agent.categorizer.effort` | `RELTIX_AGENT__CATEGORIZER__EFFORT` | the model's default (or `low` … `max`) |
+| `agent.process.model` | `RELTIX_AGENT__PROCESS__MODEL` | `claude-sonnet-5-5` |
+| `agent.process.max_tokens` | `RELTIX_AGENT__PROCESS__MAX_TOKENS` | `16000` |
+| `agent.process.effort` | `RELTIX_AGENT__PROCESS__EFFORT` | the model's default (or `low` … `max`) |
 
 In Docker, the server only gets the variables listed under `backend` in `compose.yml`; add any other override there.
 
@@ -109,6 +112,8 @@ Requires Go 1.27+. The inquiry tests need the Postgres container and the variabl
 ## Simulated integrations
 
 The existing platform (tenant records, maintenance cases, manager-to-tenant mapping) is stubbed in the `platform` schema in Postgres. Migrations 000005 and 000006 seed it with two managers and seven tenants, with Telegram ids 1001 to 1007. 000006 also seeds nine inquiries with their messages, dated relative to when it runs.
+
+The building facts the bot answers general questions from, such as quiet hours and office hours, are made up. They are in `backend/internal/agent/prompts/building-info.md` and the same for every building.
 
 Manager login is simulated: the inbox trusts the `X-Manager-ID` header, so a caller can claim to be any manager. A real login with JWTs should replace it.
 

@@ -16,18 +16,22 @@ type Config struct {
 	InquirySummary llm.Settings `koanf:"inquiry_summary"`
 	Historic       llm.Settings `koanf:"historic"`
 	Categorizer    llm.Settings `koanf:"categorizer"`
+	Process        llm.Settings `koanf:"process"`
 }
 
 // LLM is the language model the agents run on. Tests replace it to script a
 // failing or misbehaving model.
 type LLM interface {
 	Generate(ctx context.Context, req llm.Request) (string, error)
+	Converse(ctx context.Context, req llm.Request, tools []llm.Tool) (llm.Turn, error)
+	Continue(ctx context.Context, turn llm.Turn, results []llm.ToolResult) (llm.Turn, error)
 }
 
 type Service struct {
 	inquirySummary *inquirySummaryAgent
 	historic       *historicAgent
 	categorizer    *categorizerAgent
+	process        *processAgent
 }
 
 func New(cfg Config, model LLM) (*Service, error) {
@@ -40,10 +44,14 @@ func New(cfg Config, model LLM) (*Service, error) {
 	if err := cfg.Categorizer.Validate(); err != nil {
 		return nil, fmt.Errorf("agent.categorizer: %w", err)
 	}
+	if err := cfg.Process.Validate(); err != nil {
+		return nil, fmt.Errorf("agent.process: %w", err)
+	}
 	return &Service{
 		inquirySummary: NewInquirySummaryAgent(model, cfg.InquirySummary),
 		historic:       NewHistoricAgent(model, cfg.Historic),
 		categorizer:    NewCategorizerAgent(model, cfg.Categorizer),
+		process:        NewProcessAgent(model, cfg.Process),
 	}, nil
 }
 
@@ -91,17 +99,14 @@ func (s *Service) CategorizeMessage(ctx context.Context, text string) (inquiry.C
 	return s.categorizer.CategorizeMessage(ctx, text)
 }
 
-// TODO: main agent. ProcessInquiry starts a conversation with llm.Client's
-// Converse and ContinueInquiry goes on with its Continue.
-var errNoMainAgent = errors.New("the main agent is not built yet")
-
-// ProcessInquiry answers the tenant's message. The turn can call the tools.
-func (s *Service) ProcessInquiry(ctx context.Context, inq inquiry.Inquiry, text string, tools []llm.Tool) (llm.Turn, error) {
-	return llm.Turn{}, errNoMainAgent
+// ProcessInquiry answers the inquiry's last message, which must be the tenant's.
+// The instructions depend on the inquiry's category. The turn can call the tools.
+func (s *Service) ProcessInquiry(ctx context.Context, inq inquiry.Inquiry, tools []llm.Tool) (llm.Turn, error) {
+	return s.process.ProcessInquiry(ctx, inq, tools)
 }
 
-// ContinueInquiry hands the main agent the results of all the turn's tool calls
-// and returns its next turn.
+// ContinueInquiry hands the process agent the results of all the turn's tool
+// calls and returns its next turn.
 func (s *Service) ContinueInquiry(ctx context.Context, turn llm.Turn, results []llm.ToolResult) (llm.Turn, error) {
-	return llm.Turn{}, errNoMainAgent
+	return s.process.ContinueInquiry(ctx, turn, results)
 }

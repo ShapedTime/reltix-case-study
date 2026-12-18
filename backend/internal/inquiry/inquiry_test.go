@@ -337,7 +337,10 @@ func TestEscalate(t *testing.T) {
 		t.Fatalf("ListByManager: %v", err)
 	}
 	if len(inqs) != 2 || inqs[0].ID != ids[0] || inqs[0].Status != StatusNeedsManager {
-		t.Errorf("inbox = %+v, want the escalated inquiry %s first", inqs, ids[0])
+		t.Fatalf("inbox = %+v, want the escalated inquiry %s first", inqs, ids[0])
+	}
+	if !inqs[0].Escalated || inqs[1].Escalated {
+		t.Errorf("escalated = %v, %v, want only the first", inqs[0].Escalated, inqs[1].Escalated)
 	}
 	var reason EscalationReason
 	if err := db.admin.QueryRow(t.Context(), `SELECT escalation_reason FROM inquiry.inquiries WHERE id = $1`, ids[0]).Scan(&reason); err != nil {
@@ -345,6 +348,93 @@ func TestEscalate(t *testing.T) {
 	}
 	if reason != ReasonEmergency {
 		t.Errorf("escalation reason = %q, want %q", reason, ReasonEmergency)
+	}
+}
+
+// Only an escalated inquiry changes its status with each message, and it stays
+// escalated.
+func TestAppendMessageStatus(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+
+	type step struct {
+		scope  func(tenant uuid.UUID) Scope
+		author Author
+		want   Status // if the inquiry was escalated
+	}
+	asManager := func(uuid.UUID) Scope { return AsManager(manager) }
+	steps := []step{
+		{AsTenant, AuthorBot, StatusNeedsManager},
+		{asManager, AuthorManager, StatusWaitingOnTenant},
+		{AsTenant, AuthorSystem, StatusWaitingOnTenant},
+		{AsTenant, AuthorTenant, StatusNeedsManager},
+	}
+
+	for name, escalated := range map[string]bool{"escalated": true, "never escalated": false} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if inq.Escalated {
+				t.Error("a new inquiry is escalated")
+			}
+			if escalated {
+				if err := svc.Escalate(t.Context(), tenant, inq.ID, ReasonTenantAsked); err != nil {
+					t.Fatalf("Escalate: %v", err)
+				}
+			}
+
+			for _, s := range steps {
+				want := StatusBotHandling
+				if escalated {
+					want = s.want
+				}
+				if _, err := svc.AppendMessage(t.Context(), s.scope(tenant), inq.ID, s.author, "hello"); err != nil {
+					t.Fatalf("AppendMessage by the %s: %v", s.author, err)
+				}
+
+				byTenant, err := svc.ListByTenant(t.Context(), tenant, 0)
+				if err != nil {
+					t.Fatalf("ListByTenant: %v", err)
+				}
+				asTenant, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+				if err != nil {
+					t.Fatalf("Get as tenant: %v", err)
+				}
+				asManager, err := svc.Get(t.Context(), AsManager(manager), inq.ID)
+				if err != nil {
+					t.Fatalf("Get as manager: %v", err)
+				}
+				for _, got := range append(byTenant, asTenant, asManager) {
+					if got.Status != want || got.Escalated != escalated {
+						t.Errorf("after a message by the %s: status = %q, escalated = %v, want %q, %v", s.author, got.Status, got.Escalated, want, escalated)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateCategory(t *testing.T) {
+	svc, db := setup(t)
+	tenant := db.addTenant(db.addManager())
+	inq, err := svc.Create(t.Context(), tenant, "", "hello, I have a problem")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if err := svc.UpdateCategory(t.Context(), tenant, inq.ID, CategoryRepair); err != nil {
+		t.Fatalf("UpdateCategory: %v", err)
+	}
+
+	got, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Category != CategoryRepair {
+		t.Errorf("category = %q, want %q", got.Category, CategoryRepair)
 	}
 }
 
@@ -364,6 +454,10 @@ func TestToolWritesOfAnotherTenantAreNotFound(t *testing.T) {
 		t.Errorf("Escalate: err = %v, want errs.ErrInquiryNotFound", err)
 	}
 
+	if err := svc.UpdateCategory(t.Context(), tenantB, inq.ID, CategoryGeneralInfo); !errors.Is(err, errs.ErrInquiryNotFound) {
+		t.Errorf("UpdateCategory: err = %v, want errs.ErrInquiryNotFound", err)
+	}
+
 	mc, err := svc.CreateMaintenanceCase(t.Context(), tenantA, inq.ID, "Kitchen tap leaks")
 	if err != nil {
 		t.Fatalf("CreateMaintenanceCase as tenant A: %v", err)
@@ -378,8 +472,8 @@ func TestToolWritesOfAnotherTenantAreNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Status != StatusBotHandling {
-		t.Errorf("status = %q, want it unchanged by tenant B", got.Status)
+	if got.Status != StatusBotHandling || got.Category != CategoryRepair {
+		t.Errorf("status, category = %q, %q, want them unchanged by tenant B", got.Status, got.Category)
 	}
 }
 

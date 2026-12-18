@@ -46,6 +46,7 @@ type Inquiry struct {
 	TenantID      uuid.UUID `db:"tenant_id"`
 	Category      Category  `db:"category"` // empty when no category fits or the LLM failed
 	Status        Status    `db:"status"`
+	Escalated     bool      `db:"escalated"` // was ever handed to the manager, who then answers instead of the bot
 	CreatedAt     time.Time `db:"created_at"`
 	LastMessageAt time.Time `db:"last_message_at"`
 	Messages      []Message `db:"-"` // oldest first; not loaded by ListByManager

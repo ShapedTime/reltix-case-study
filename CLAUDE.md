@@ -25,17 +25,19 @@ SOLID and DRY, but KISS and YAGNI win when they conflict. This is a demo:
 One Go binary. `cmd/server` wires the `internal/` packages that call each other through interfaces:
 
 - `gateway`: polls Telegram, resolves the sender to a tenant via the tenant-records stub, sends replies.
-- `orchestrator`: runs the flow below. The only caller of the agents. Its `ToolEngine` defines and runs the main agent's tools.
-- `agent`: LLM calls (historic, categorizer, main).
+- `orchestrator`: runs the flow below. The only caller of the agents. Its `ToolEngine` defines and runs the process agent's tools.
+- `agent`: LLM calls (historic, categorizer, process). The process agent is the "main agent" of the docs. Prompts are templates in `prompts/`, embedded in the binary.
 - `llm`: provider-neutral request types and the Anthropic client; the only package that imports the SDK.
 - `inquiry`: owns inquiries and messages in Postgres. Used by `orchestrator` and `inbox`.
 - `inbox`: HTTP API for the React frontend. Identifies the manager and goes through `inquiry` for data, no SQL of its own.
 
 `cmd/server` runs one HTTP server. Each service with HTTP routes exposes `RegisterRoutes(*router.Group)` and is mounted under its own prefix (`/gateway`, later `/inbox`). `POST /gateway/inbound` drives the whole flow without Telegram and must only exist when `env` is `dev`.
 
-Per message: resolve tenant → load the tenant's recent history → historic agent matches an existing inquiry or returns null → categorizer (new inquiries only) → main agent replies and may call tools → save → send.
+Per message: resolve tenant → load the tenant's recent history → historic agent matches an existing inquiry or returns null → categorizer (new inquiries only) → save the tenant's message → process agent replies and may call tools → save the reply → send.
 
-Tools are actions (`involve_manager`, `create_maintenance_case`) or lookups (`check_maintenance_case`). The orchestrator runs all calls of a turn, then sends the turn's text to the tenant. It hands the results back to the agent for another turn instead if one of them is a lookup or a rejected call, or if the turn has no text, which is common: models often call a tool without writing anything, and newer ones can return the text as hidden thinking.
+The process agent answers the last message of the inquiry it is given. It only gets the instructions (`prompts/process-*.md`) and the tools (`toolsFor`) of the inquiry's category. An inquiry without a category has its own: the agent asks what it is about if the message is too vague, calls `update_category` once the topic is clear, and hands everything else to the manager. After `update_category`, the orchestrator processes the same message again in a new conversation, with the new category's instructions and tools.
+
+Tools are actions (`involve_manager`, `create_maintenance_case`), lookups (`check_maintenance_case`) or `update_category`. The orchestrator runs all calls of a turn, then sends the turn's text to the tenant. It hands the results back to the agent for another turn instead if one of them is a lookup or a rejected call, or if the turn has no text, which is common: models often call a tool without writing anything, and newer ones can return the text as hidden thinking.
 
 Secrets come from the environment only, never `backend/config.yml`. A package with settings declares its own `Config` struct and takes it as an argument; `internal/config` composes and loads them, and only `cmd/server` imports it.
 
@@ -44,11 +46,12 @@ The existing platform is stubbed in Postgres (`platform` schema). `inquiry` open
 ## Invariants
 
 - Only `gateway` decides the tenant id. It never comes from message text or LLM output.
-- Tool-call arguments supply only the case description and the escalation reason; tenant and inquiry ids come from the orchestrator's context.
+- Tool-call arguments supply only the case description, the escalation reason and the category; tenant and inquiry ids come from the orchestrator's context.
 - If the historic agent returns an inquiry id that wasn't in the list it was given, treat the message as a new inquiry.
 - Every inquiry read or write is scoped to a tenant or a manager. Out of scope returns "not found".
 - The server connects as role `reltix_app` so row-level security applies. Each transaction on `inquiry` tables sets exactly one of `app.tenant_id` or `app.manager_id`, locally to the transaction. Queries still filter explicitly.
-- Prompts contain only the current tenant's data.
+- Prompts contain only the current tenant's data. It goes into an agent's YAML input, never into a prompt template.
+- Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated` for this, never `status`, which moves on: `AppendMessage` sets an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's.
 - On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox.
 - An unknown sender gets a generic reply.
 

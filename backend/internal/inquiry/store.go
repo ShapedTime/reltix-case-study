@@ -22,7 +22,8 @@ func (db store) insertInquiry(ctx context.Context, tenantID uuid.UUID, category 
 		INSERT INTO inquiry.inquiries (tenant_id, category)
 		VALUES ($1, NULLIF($2, ''))
 		RETURNING id, reference, tenant_id, COALESCE(category, '') AS category,
-		          status, created_at, last_message_at`,
+		          status, escalation_reason IS NOT NULL AS escalated,
+		          created_at, last_message_at`,
 		tenantID, category)
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry])
 }
@@ -38,15 +39,18 @@ func (db store) insertMessage(ctx context.Context, inquiryID, tenantID uuid.UUID
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Message])
 }
 
-// touchInquiry sets the inquiry's last_message_at to now and returns its tenant.
+// touchInquiry updates the inquiry for a new message by the author and returns
+// its tenant. It sets last_message_at to now. If the inquiry was escalated, a
+// manager's message also sets waiting_on_tenant and the tenant's needs_manager.
 // It returns errs.ErrInquiryNotFound if the inquiry is not within the scope.
-func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID) (uuid.UUID, error) {
+func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author) (uuid.UUID, error) {
 	var tenantID uuid.UUID
 	var err error
 	if scope.isManager() {
 		err = db.tx.QueryRow(ctx, `
 			UPDATE inquiry.inquiries
-			SET last_message_at = now(), updated_at = now()
+			SET status = CASE WHEN escalation_reason IS NOT NULL THEN 'waiting_on_tenant' ELSE status END,
+			    last_message_at = now(), updated_at = now()
 			WHERE id = $1
 			  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
 			RETURNING tenant_id`,
@@ -54,11 +58,12 @@ func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UU
 	} else {
 		err = db.tx.QueryRow(ctx, `
 			UPDATE inquiry.inquiries
-			SET last_message_at = now(), updated_at = now()
+			SET status = CASE WHEN escalation_reason IS NOT NULL AND $3 = 'tenant' THEN 'needs_manager' ELSE status END,
+			    last_message_at = now(), updated_at = now()
 			WHERE id = $1
 			  AND tenant_id = $2
 			RETURNING tenant_id`,
-			inquiryID, scope.tenantID).Scan(&tenantID)
+			inquiryID, scope.tenantID, author).Scan(&tenantID)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil(), errs.ErrInquiryNotFound
@@ -73,7 +78,8 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 	if scope.isManager() {
 		rows, _ = db.tx.Query(ctx, `
 			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-			       i.status, i.created_at, i.last_message_at,
+			       i.status, i.escalation_reason IS NOT NULL AS escalated,
+			       i.created_at, i.last_message_at,
 			       m.id         AS message_id,
 			       m.author     AS message_author,
 			       m.body       AS message_body,
@@ -87,7 +93,8 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 	} else {
 		rows, _ = db.tx.Query(ctx, `
 			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-			       i.status, i.created_at, i.last_message_at,
+			       i.status, i.escalation_reason IS NOT NULL AS escalated,
+			       i.created_at, i.last_message_at,
 			       m.id         AS message_id,
 			       m.author     AS message_author,
 			       m.body       AS message_body,
@@ -114,7 +121,8 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
 	rows, _ := db.tx.Query(ctx, `
 		SELECT id, reference, tenant_id, COALESCE(category, '') AS category,
-		       status, created_at, last_message_at
+		       status, escalation_reason IS NOT NULL AS escalated,
+		       created_at, last_message_at
 		FROM inquiry.inquiries
 		WHERE tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
 		ORDER BY (status = 'needs_manager') DESC, last_message_at DESC`,
@@ -128,7 +136,8 @@ func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUI
 func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]Inquiry, error) {
 	rows, _ := db.tx.Query(ctx, `
 		SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-		       i.status, i.created_at, i.last_message_at,
+		       i.status, i.escalation_reason IS NOT NULL AS escalated,
+		       i.created_at, i.last_message_at,
 		       m.id         AS message_id,
 		       m.author     AS message_author,
 		       m.body       AS message_body,
@@ -156,6 +165,24 @@ func (db store) escalateInquiry(ctx context.Context, tenantID, inquiryID uuid.UU
 		WHERE id = $1
 		  AND tenant_id = $2`,
 		inquiryID, tenantID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errs.ErrInquiryNotFound
+	}
+	return nil
+}
+
+// updateCategory sets the inquiry's category. It returns errs.ErrInquiryNotFound
+// if the inquiry is not the tenant's.
+func (db store) updateCategory(ctx context.Context, tenantID, inquiryID uuid.UUID, category Category) error {
+	tag, err := db.tx.Exec(ctx, `
+		UPDATE inquiry.inquiries
+		SET category = $3, updated_at = now()
+		WHERE id = $1
+		  AND tenant_id = $2`,
+		inquiryID, tenantID, category)
 	if err != nil {
 		return err
 	}

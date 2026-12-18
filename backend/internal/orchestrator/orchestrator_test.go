@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
@@ -10,15 +11,20 @@ import (
 )
 
 // scriptedAgent plays its turns in order, repeats the last one, and records the
-// tool results it gets. With an err, it fails once the turns are used up.
+// inquiries and tool results it gets. With an err, it fails once the turns are
+// used up.
 type scriptedAgent struct {
-	turns   []llm.Turn
-	err     error
-	calls   int
-	results [][]llm.ToolResult
+	turns     []llm.Turn
+	err       error
+	calls     int
+	inquiries []inquiry.Inquiry
+	tools     [][]llm.Tool // offered with each inquiry
+	results   [][]llm.ToolResult
 }
 
-func (a *scriptedAgent) ProcessInquiry(context.Context, inquiry.Inquiry, string, []llm.Tool) (llm.Turn, error) {
+func (a *scriptedAgent) ProcessInquiry(_ context.Context, inq inquiry.Inquiry, tools []llm.Tool) (llm.Turn, error) {
+	a.inquiries = append(a.inquiries, inq)
+	a.tools = append(a.tools, tools)
 	return a.next()
 }
 
@@ -97,7 +103,7 @@ func TestRespond(t *testing.T) {
 			agent := &scriptedAgent{turns: tt.turns}
 			inquiries := &fakeInquiries{}
 
-			got, err := New(agent, inquiries).respond(t.Context(), testInquiry, "the message")
+			got, err := New(agent, inquiries).respond(t.Context(), testInquiry)
 			if err != nil {
 				t.Fatalf("respond: %v", err)
 			}
@@ -122,6 +128,45 @@ func TestRespond(t *testing.T) {
 	}
 }
 
+// Once the category is set, the message is processed again from the start, with
+// the instructions and tools of that category.
+func TestRespondStartsOverWithNewCategory(t *testing.T) {
+	uncategorized := testInquiry
+	uncategorized.Category = ""
+	agent := &scriptedAgent{turns: []llm.Turn{
+		{Text: "Not for the tenant.", ToolCalls: []llm.ToolCall{call(toolUpdateCategory, `{"category": "repair"}`)}},
+		{Text: "Since when is it leaking?"},
+	}}
+	inquiries := &fakeInquiries{}
+
+	got, err := New(agent, inquiries).respond(t.Context(), uncategorized)
+	if err != nil {
+		t.Fatalf("respond: %v", err)
+	}
+	if want := "Since when is it leaking?"; got != want {
+		t.Errorf("reply = %q, want %q", got, want)
+	}
+	wantWrites := []write{{toolUpdateCategory, testInquiry.TenantID, testInquiry.ID, "repair"}}
+	if !reflect.DeepEqual(inquiries.writes, wantWrites) {
+		t.Errorf("writes = %v, want %v", inquiries.writes, wantWrites)
+	}
+
+	if len(agent.results) != 0 {
+		t.Errorf("the old conversation went on with %v", agent.results)
+	}
+	if len(agent.inquiries) != 2 {
+		t.Fatalf("inquiry processed %d times, want 2", len(agent.inquiries))
+	}
+	if got := agent.inquiries[1].Category; got != inquiry.CategoryRepair {
+		t.Errorf("category the second time = %q, want repair", got)
+	}
+	for i, want := range [][]llm.Tool{toolsFor(""), toolsFor(inquiry.CategoryRepair)} {
+		if !reflect.DeepEqual(agent.tools[i], want) {
+			t.Errorf("tools of call %d = %v, want %v", i+1, agent.tools[i], want)
+		}
+	}
+}
+
 func TestRespondToolFailure(t *testing.T) {
 	dbDown := errors.New("database down")
 	agent := &scriptedAgent{turns: []llm.Turn{{
@@ -129,7 +174,7 @@ func TestRespondToolFailure(t *testing.T) {
 		ToolCalls: []llm.ToolCall{call(toolCreateMaintenanceCase, `{"description": "Tap leaks"}`)},
 	}}}
 
-	got, err := New(agent, &fakeInquiries{err: dbDown}).respond(t.Context(), testInquiry, "the message")
+	got, err := New(agent, &fakeInquiries{err: dbDown}).respond(t.Context(), testInquiry)
 	if !errors.Is(err, dbDown) {
 		t.Errorf("err = %v, want it to wrap %v", err, dbDown)
 	}
@@ -148,7 +193,7 @@ func TestRespondAgentFailure(t *testing.T) {
 		"after a tool": {{ToolCalls: []llm.ToolCall{call(toolCheckMaintenanceCase, `{}`)}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := New(&scriptedAgent{turns: turns, err: llmDown}, &fakeInquiries{}).respond(t.Context(), testInquiry, "the message")
+			_, err := New(&scriptedAgent{turns: turns, err: llmDown}, &fakeInquiries{}).respond(t.Context(), testInquiry)
 			if !errors.Is(err, llmDown) {
 				t.Errorf("err = %v, want it to wrap %v", err, llmDown)
 			}
@@ -159,7 +204,7 @@ func TestRespondAgentFailure(t *testing.T) {
 func TestRespondStopsAgentThatNeverReplies(t *testing.T) {
 	agent := &scriptedAgent{turns: []llm.Turn{{ToolCalls: []llm.ToolCall{call(toolCheckMaintenanceCase, `{}`)}}}}
 
-	if _, err := New(agent, &fakeInquiries{}).respond(t.Context(), testInquiry, "the message"); err == nil {
+	if _, err := New(agent, &fakeInquiries{}).respond(t.Context(), testInquiry); err == nil {
 		t.Error("respond succeeded, want an error")
 	}
 	if agent.calls != maxTurns {

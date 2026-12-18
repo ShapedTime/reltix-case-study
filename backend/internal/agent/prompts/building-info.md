@@ -1,0 +1,4 @@
+- Quiet hours: 22:00 to 6:00, and all day on Sundays and public holidays.
+- Bulky waste: not next to the bins. Book a pickup with the city and put the items outside on the evening before.
+- Office hours: Monday to Friday, 9:00 to 12:00 and 13:00 to 16:00.
+- Heating period: 1 October to 30 April.

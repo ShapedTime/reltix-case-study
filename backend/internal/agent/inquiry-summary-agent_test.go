@@ -12,16 +12,30 @@ import (
 	"github.com/ShapedTime/reltix-case-study/backend/internal/llm"
 )
 
-// fakeLLM records each request and answers with reply or err.
+// fakeLLM records what it gets and answers with reply, turn or err.
 type fakeLLM struct {
 	reply    string
+	turn     llm.Turn
 	err      error
 	requests []llm.Request
+	tools    []llm.Tool       // of the last Converse
+	results  []llm.ToolResult // of the last Continue
 }
 
 func (f *fakeLLM) Generate(_ context.Context, req llm.Request) (string, error) {
 	f.requests = append(f.requests, req)
 	return f.reply, f.err
+}
+
+func (f *fakeLLM) Converse(_ context.Context, req llm.Request, tools []llm.Tool) (llm.Turn, error) {
+	f.requests = append(f.requests, req)
+	f.tools = tools
+	return f.turn, f.err
+}
+
+func (f *fakeLLM) Continue(_ context.Context, _ llm.Turn, results []llm.ToolResult) (llm.Turn, error) {
+	f.results = results
+	return f.turn, f.err
 }
 
 var testSettings = llm.Settings{Model: "test-model", MaxTokens: 1000, Effort: "low"}

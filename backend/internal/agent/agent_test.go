@@ -12,7 +12,7 @@ import (
 	"github.com/ShapedTime/reltix-case-study/backend/internal/llm"
 )
 
-// llmFunc answers each request with a function, which must be safe to call
+// llmFunc answers each Generate with a function, which must be safe to call
 // concurrently.
 type llmFunc func(req llm.Request) (string, error)
 
@@ -20,7 +20,15 @@ func (f llmFunc) Generate(_ context.Context, req llm.Request) (string, error) {
 	return f(req)
 }
 
-var testConfig = Config{InquirySummary: testSettings, Historic: testSettings, Categorizer: testSettings}
+func (f llmFunc) Converse(context.Context, llm.Request, []llm.Tool) (llm.Turn, error) {
+	return llm.Turn{}, errors.New("llmFunc only generates")
+}
+
+func (f llmFunc) Continue(context.Context, llm.Turn, []llm.ToolResult) (llm.Turn, error) {
+	return llm.Turn{}, errors.New("llmFunc only generates")
+}
+
+var testConfig = Config{InquirySummary: testSettings, Historic: testSettings, Categorizer: testSettings, Process: testSettings}
 
 func newTestService(t *testing.T, model LLM) *Service {
 	t.Helper()
@@ -121,12 +129,15 @@ func TestNewRejectsInvalidSettings(t *testing.T) {
 		"missing max tokens": {Model: "test-model"},
 	}
 	for name, settings := range invalid {
-		for agent, cfg := range map[string]Config{
-			"inquiry summary": {InquirySummary: settings, Historic: testSettings, Categorizer: testSettings},
-			"historic":        {InquirySummary: testSettings, Historic: settings, Categorizer: testSettings},
-			"categorizer":     {InquirySummary: testSettings, Historic: testSettings, Categorizer: settings},
+		for agent, setIn := range map[string]func(*Config){
+			"inquiry summary": func(cfg *Config) { cfg.InquirySummary = settings },
+			"historic":        func(cfg *Config) { cfg.Historic = settings },
+			"categorizer":     func(cfg *Config) { cfg.Categorizer = settings },
+			"process":         func(cfg *Config) { cfg.Process = settings },
 		} {
 			t.Run(agent+" "+name, func(t *testing.T) {
+				cfg := testConfig
+				setIn(&cfg)
 				if _, err := New(cfg, &fakeLLM{}); err == nil {
 					t.Error("New succeeded, want an error")
 				}

@@ -82,11 +82,13 @@ func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, category Categ
 	return inq, nil
 }
 
-// AppendMessage adds a message to an inquiry within the scope.
+// AppendMessage adds a message to an inquiry within the scope. If the inquiry was
+// escalated, its status follows the conversation: a manager's message sets
+// waiting_on_tenant, the tenant's sets needs_manager.
 func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author, body string) (Message, error) {
 	var msg Message
 	err := s.withScope(ctx, scope, func(db store) error {
-		tenantID, err := db.touchInquiry(ctx, scope, inquiryID)
+		tenantID, err := db.touchInquiry(ctx, scope, inquiryID, author)
 		if err != nil {
 			return err
 		}
@@ -143,13 +145,25 @@ func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit in
 	return inqs, nil
 }
 
-// Escalate marks the tenant's inquiry as needing a manager.
+// Escalate hands the tenant's inquiry to the manager. It stays Escalated for
+// good, whatever its status is later.
 func (s *Service) Escalate(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
 	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
 		return db.escalateInquiry(ctx, tenantID, inquiryID, reason)
 	})
 	if err != nil {
 		return fmt.Errorf("escalate inquiry: %w", err)
+	}
+	return nil
+}
+
+// UpdateCategory sets the category of the tenant's inquiry.
+func (s *Service) UpdateCategory(ctx context.Context, tenantID, inquiryID uuid.UUID, category Category) error {
+	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
+		return db.updateCategory(ctx, tenantID, inquiryID, category)
+	})
+	if err != nil {
+		return fmt.Errorf("update category: %w", err)
 	}
 	return nil
 }
