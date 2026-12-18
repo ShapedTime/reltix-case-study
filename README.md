@@ -2,14 +2,14 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, and the inquiry service can store and read inquiries but nothing calls it yet. The agent flow, Telegram polling and the web inbox are not built yet.
+**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inquiry service can store and read inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet. The rest of the agent flow, Telegram polling and the web inbox are not built yet.
 
 ## Setup
 
 Requires Go 1.27+ and Docker.
 
 ```sh
-cp .env.example .env      # from the repo root
+cp .env.example .env      # from the repo root; set RELTIX_LLM__API_KEY in it
 direnv allow              # or, in each terminal: set -a; source .env; set +a
 docker compose up -d      # Postgres, migrations, pgAdmin
 cd backend
@@ -34,6 +34,10 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | `env` | `RELTIX_ENV` | `dev` (or `prod`) |
 | `http.addr` | `RELTIX_HTTP__ADDR` | `127.0.0.1:8080` |
 | `inquiry.database_url` | `RELTIX_INQUIRY__DATABASE_URL` | none, required |
+| `llm.api_key` | `RELTIX_LLM__API_KEY` | none, required (Anthropic API key) |
+| `agent.inquiry_summary.model` | `RELTIX_AGENT__INQUIRY_SUMMARY__MODEL` | `claude-haiku-5-5` |
+| `agent.inquiry_summary.max_tokens` | `RELTIX_AGENT__INQUIRY_SUMMARY__MAX_TOKENS` | `16000` |
+| `agent.inquiry_summary.effort` | `RELTIX_AGENT__INQUIRY_SUMMARY__EFFORT` | the model's default (or `low` … `max`) |
 
 Secrets are read from the environment only. The server connects as `reltix_app`, which is subject to row-level security, and refuses to start as a user that bypasses it. `POSTGRES_*` in `.env` is the admin user, for Docker Compose and the tests.
 

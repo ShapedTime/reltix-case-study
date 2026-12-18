@@ -4,3 +4,8 @@ env: dev # dev or prod
 http:
   # Keep on localhost in dev: /gateway/inbound lets the caller claim to be any tenant.
   addr: 127.0.0.1:8080
+agent:
+  inquiry_summary:
+    model: claude-haiku-5-5
+    max_tokens: 16000
+    # effort: low # optional; empty uses the model's default

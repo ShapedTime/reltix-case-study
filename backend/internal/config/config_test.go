@@ -73,6 +73,23 @@ func TestLoadReadsDatabaseURLFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadReadsLLMSettingsFromEnvironment(t *testing.T) {
+	t.Setenv("RELTIX_LLM__API_KEY", "secret")
+	t.Setenv("RELTIX_AGENT__INQUIRY_SUMMARY__MODEL", "test-model")
+	t.Setenv("RELTIX_AGENT__INQUIRY_SUMMARY__MAX_TOKENS", "2048")
+
+	cfg, err := Load(writeConfig(t, devYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.LLM.APIKey != "secret" {
+		t.Errorf("LLM.APIKey = %q, want secret", cfg.LLM.APIKey)
+	}
+	if s := cfg.Agent.InquirySummary; s.Model != "test-model" || s.MaxTokens != 2048 {
+		t.Errorf("Agent.InquirySummary = %+v, want model test-model and max tokens 2048", s)
+	}
+}
+
 func TestLoadRejectsInvalidConfig(t *testing.T) {
 	tests := []struct {
 		name string

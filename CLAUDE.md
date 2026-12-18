@@ -27,6 +27,7 @@ One Go binary. `cmd/server` wires the `internal/` packages that call each other 
 - `gateway`: polls Telegram, resolves the sender to a tenant via the tenant-records stub, sends replies.
 - `orchestrator`: runs the flow below. The only caller of the agents.
 - `agent`: LLM calls (historic, categorizer, main).
+- `llm`: provider-neutral request types and the Anthropic client; the only package that imports the SDK.
 - `inquiry`: owns inquiries and messages in Postgres. Used by `orchestrator` and `inbox`.
 - `inbox`: HTTP API for the React frontend. Identifies the manager and goes through `inquiry` for data, no SQL of its own.
 

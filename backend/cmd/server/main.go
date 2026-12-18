@@ -7,9 +7,11 @@ import (
 	"os"
 	"time"
 
+	"github.com/ShapedTime/reltix-case-study/backend/internal/agent"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/config"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/llm"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/orchestrator"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
 )
@@ -27,6 +29,19 @@ func main() {
 		slog.Error("start inquiry service", "err", err)
 		os.Exit(1)
 	}
+
+	llmClient, err := llm.New(cfg.LLM)
+	if err != nil {
+		slog.Error("start llm client", "err", err)
+		os.Exit(1)
+	}
+
+	agentSvc, err := agent.New(cfg.Agent, llmClient)
+	if err != nil {
+		slog.Error("start agent service", "err", err)
+		os.Exit(1)
+	}
+	_ = agentSvc // TODO: pass to orchestrator.New once it runs the flow
 
 	orchestratorSvc := orchestrator.New()
 
