@@ -11,3 +11,6 @@ agent:
     model: claude-haiku-5-5
     max_tokens: 16000
     # effort: low # optional; empty uses the model's default
+  historic:
+    model: claude-sonnet-5-5
+    max_tokens: 16000

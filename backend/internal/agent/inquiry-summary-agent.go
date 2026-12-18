@@ -86,6 +86,8 @@ func (a *inquirySummaryAgent) SummarizeInquiry(ctx context.Context, inq inquiry.
 	last := inq.Messages[len(inq.Messages)-1]
 	return inquirySummary{
 		InquiryID:                       inq.ID,
+		InquiryReference:                inq.Reference,
+		InquiryStatus:                   string(inq.Status),
 		InquiryLastMessageText:          last.Body,
 		InquiryLastMessageCreatedAtDiff: timeAgo(time.Since(last.CreatedAt)),
 		InquiryLastMessageSender:        string(last.Author),

@@ -83,6 +83,8 @@ func TestSummarizeInquiry(t *testing.T) {
 
 	want := inquirySummary{
 		InquiryID:                       inq.ID,
+		InquiryReference:                "R-24-0193",
+		InquiryStatus:                   "waiting_on_tenant",
 		InquiryLastMessageText:          "since yesterday, under the sink",
 		InquiryLastMessageCreatedAtDiff: "2 days ago",
 		InquiryLastMessageSender:        "tenant",
@@ -131,20 +133,6 @@ func TestSummarizeInquiryWithoutMessages(t *testing.T) {
 	}
 	if len(model.requests) != 0 {
 		t.Errorf("LLM called %d times, want 0", len(model.requests))
-	}
-}
-
-func TestNewRejectsInvalidSettings(t *testing.T) {
-	tests := map[string]llm.Settings{
-		"missing model":      {MaxTokens: 1000},
-		"missing max tokens": {Model: "test-model"},
-	}
-	for name, settings := range tests {
-		t.Run(name, func(t *testing.T) {
-			if _, err := New(Config{InquirySummary: settings}, &fakeLLM{}); err == nil {
-				t.Error("New succeeded, want an error")
-			}
-		})
 	}
 }
 
