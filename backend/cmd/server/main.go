@@ -10,6 +10,7 @@ import (
 	"github.com/ShapedTime/reltix-case-study/backend/internal/config"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/orchestrator"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
 )
 
@@ -21,15 +22,17 @@ func main() {
 		os.Exit(1)
 	}
 
-	// TODO: pass the service to the orchestrator and the inbox.
-	if _, err := inquiry.New(context.Background(), cfg.Inquiry); err != nil {
+	inquirySvc, err := inquiry.New(context.Background(), cfg.Inquiry)
+	if err != nil {
 		slog.Error("start inquiry service", "err", err)
 		os.Exit(1)
 	}
 
-	mux := http.NewServeMux()
+	orchestratorSvc := orchestrator.New()
 
-	gw := gateway.New(cfg.Gateway)
+	gw := gateway.New(cfg.Gateway, inquirySvc.ExternalPlatformStub, orchestratorSvc)
+
+	mux := http.NewServeMux()
 	gw.RegisterRoutes(router.NewGroup(mux, "/gateway"))
 
 	srv := &http.Server{

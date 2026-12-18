@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server currently accepts and logs development messages, and the inquiry service can store and read inquiries but nothing calls it yet. The agent flow, Telegram polling and the web inbox are not built yet.
+**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, and the inquiry service can store and read inquiries but nothing calls it yet. The agent flow, Telegram polling and the web inbox are not built yet.
 
 ## Setup
 

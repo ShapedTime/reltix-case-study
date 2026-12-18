@@ -7,10 +7,13 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/errs"
 )
 
 func TestCreateAppendGet(t *testing.T) {
@@ -76,11 +79,11 @@ func TestOutOfScopeIsNotFound(t *testing.T) {
 	}
 
 	for name, scope := range map[string]Scope{"tenant B": AsTenant(tenantB), "manager M2": AsManager(m2)} {
-		if _, err := svc.Get(t.Context(), scope, inq.ID); !errors.Is(err, ErrNotFound) {
-			t.Errorf("Get as %s: err = %v, want ErrNotFound", name, err)
+		if _, err := svc.Get(t.Context(), scope, inq.ID); !errors.Is(err, errs.ErrInquiryNotFound) {
+			t.Errorf("Get as %s: err = %v, want errs.ErrInquiryNotFound", name, err)
 		}
-		if _, err := svc.AppendMessage(t.Context(), scope, inq.ID, AuthorBot, "hi"); !errors.Is(err, ErrNotFound) {
-			t.Errorf("AppendMessage as %s: err = %v, want ErrNotFound", name, err)
+		if _, err := svc.AppendMessage(t.Context(), scope, inq.ID, AuthorBot, "hi"); !errors.Is(err, errs.ErrInquiryNotFound) {
+			t.Errorf("AppendMessage as %s: err = %v, want errs.ErrInquiryNotFound", name, err)
 		}
 	}
 
@@ -214,6 +217,30 @@ func TestRowSecurityAppliesToConnection(t *testing.T) {
 	}
 }
 
+func TestExternalPlatformStub(t *testing.T) {
+	svc, db := setup(t)
+	telegramID := rand.Int64()
+	tenant := db.addTenantWithTelegramID(db.addManager(), telegramID)
+	stub := svc.ExternalPlatformStub
+
+	got, err := stub.GetTenantIDByExternalID(t.Context(), strconv.FormatInt(telegramID, 10), "telegram")
+	if err != nil {
+		t.Fatalf("known id: %v", err)
+	}
+	if got != tenant {
+		t.Errorf("known id = %s, want %s", got, tenant)
+	}
+
+	if _, err := stub.GetTenantIDByExternalID(t.Context(), strconv.FormatInt(rand.Int64(), 10), "telegram"); !errors.Is(err, errs.ErrTenantNotFound) {
+		t.Errorf("unknown id: err = %v, want errs.ErrTenantNotFound", err)
+	}
+
+	_, err = stub.GetTenantIDByExternalID(t.Context(), strconv.FormatInt(telegramID, 10), "whatsapp")
+	if err == nil || errors.Is(err, errs.ErrTenantNotFound) {
+		t.Errorf("unsupported channel: err = %v, want an error other than errs.ErrTenantNotFound", err)
+	}
+}
+
 func TestNewRejectsEmptyURL(t *testing.T) {
 	if _, err := New(t.Context(), Config{}); err == nil {
 		t.Error("New succeeded, want an error")
@@ -296,8 +323,13 @@ func (db *testDB) addManager() uuid.UUID {
 
 func (db *testDB) addTenant(manager uuid.UUID) uuid.UUID {
 	db.t.Helper()
+	return db.addTenantWithTelegramID(manager, rand.Int64())
+}
+
+func (db *testDB) addTenantWithTelegramID(manager uuid.UUID, telegramID int64) uuid.UUID {
+	db.t.Helper()
 	id := uuid.New()
-	db.exec(`INSERT INTO platform.tenants (id, name, telegram_user_id) VALUES ($1, 'test tenant', $2)`, id, rand.Int64())
+	db.exec(`INSERT INTO platform.tenants (id, name, telegram_user_id) VALUES ($1, 'test tenant', $2)`, id, telegramID)
 	db.exec(`INSERT INTO platform.manager_tenants (manager_id, tenant_id) VALUES ($1, $2)`, manager, id)
 	db.t.Cleanup(func() {
 		db.exec(`DELETE FROM inquiry.inquiry_messages WHERE tenant_id = $1`, id)

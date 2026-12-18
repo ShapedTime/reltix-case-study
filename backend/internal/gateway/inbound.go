@@ -2,10 +2,18 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/errs"
 )
+
+// unknownSenderReply is the generic reply to a sender who isn't a known tenant.
+const unknownSenderReply = "We couldn't match this account to a tenant. Please ask your property manager to update your contact details."
 
 type inboundMessage struct {
 	TelegramUserID int64  `json:"telegram_user_id"`
@@ -14,7 +22,7 @@ type inboundMessage struct {
 
 // handleInbound stands in for Telegram during development. It trusts the sender
 // id in the body, so it must not be exposed publicly.
-func handleInbound(w http.ResponseWriter, r *http.Request) {
+func (s *Service) handleInbound(w http.ResponseWriter, r *http.Request) {
 	var msg inboundMessage
 	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -29,7 +37,25 @@ func handleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// TODO: resolve the tenant, pass the message to the orchestrator and return its reply.
 	slog.Info("inbound message", "telegram_user_id", msg.TelegramUserID, "text", msg.Text)
+
+	tenantID, err := s.tenantRecordsProvider.GetTenantIDByExternalID(r.Context(), strconv.FormatInt(msg.TelegramUserID, 10), "telegram")
+	if errors.Is(err, errs.ErrTenantNotFound) {
+		slog.Info("unknown sender", "telegram_user_id", msg.TelegramUserID)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, unknownSenderReply)
+		return
+	}
+	if err != nil {
+		slog.Error("resolve tenant", "err", err)
+		http.Error(w, "failed to resolve tenant", http.StatusInternalServerError)
+		return
+	}
+
+	if err := s.IngestInboundMessage(tenantID.String(), msg.Text); err != nil {
+		slog.Error("ingest inbound message", "err", err)
+		http.Error(w, "failed to ingest inbound message", http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
 }

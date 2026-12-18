@@ -11,16 +11,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrNotFound means the inquiry doesn't exist or is outside the caller's scope.
-// Callers can't tell which, so it doesn't reveal other tenants' inquiries.
-var ErrNotFound = errors.New("inquiry not found")
-
 type Config struct {
 	DatabaseURL string `koanf:"database_url"`
 }
 
 type Service struct {
-	pool *pgxpool.Pool
+	pool                 *pgxpool.Pool
+	ExternalPlatformStub *ExternalPlatformStub
 }
 
 // New connects to the database and fails if it is unreachable, not migrated, or
@@ -38,7 +35,9 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Service{pool: pool}, nil
+
+	externalPlatformStub := ExternalPlatformStub{pool: pool}
+	return &Service{pool: pool, ExternalPlatformStub: &externalPlatformStub}, nil
 }
 
 func checkRowSecurity(ctx context.Context, pool *pgxpool.Pool) error {

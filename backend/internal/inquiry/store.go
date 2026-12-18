@@ -7,6 +7,8 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/errs"
 )
 
 // store runs the package's SQL in one scoped transaction. Service.withScope
@@ -37,7 +39,7 @@ func (db store) insertMessage(ctx context.Context, inquiryID, tenantID uuid.UUID
 }
 
 // touchInquiry sets the inquiry's last_message_at to now and returns its tenant.
-// It returns ErrNotFound if the inquiry is not within the scope.
+// It returns errs.ErrInquiryNotFound if the inquiry is not within the scope.
 func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID) (uuid.UUID, error) {
 	var tenantID uuid.UUID
 	var err error
@@ -59,13 +61,13 @@ func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UU
 			inquiryID, scope.tenantID).Scan(&tenantID)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil(), ErrNotFound
+		return uuid.Nil(), errs.ErrInquiryNotFound
 	}
 	return tenantID, err
 }
 
-// selectInquiry returns an inquiry with its messages. It returns ErrNotFound if
-// the inquiry is not within the scope.
+// selectInquiry returns an inquiry with its messages. It returns
+// errs.ErrInquiryNotFound if the inquiry is not within the scope.
 func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID) (Inquiry, error) {
 	var rows pgx.Rows
 	if scope.isManager() {
@@ -102,7 +104,7 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 		return Inquiry{}, err
 	}
 	if len(inqs) == 0 {
-		return Inquiry{}, ErrNotFound
+		return Inquiry{}, errs.ErrInquiryNotFound
 	}
 	return inqs[0], nil
 }
