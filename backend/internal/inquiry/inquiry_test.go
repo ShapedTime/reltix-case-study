@@ -241,6 +241,23 @@ func TestExternalPlatformStub(t *testing.T) {
 	if err == nil || errors.Is(err, errs.ErrTenantNotFound) {
 		t.Errorf("unsupported channel: err = %v, want an error other than errs.ErrTenantNotFound", err)
 	}
+
+	externalID, err := stub.GetExternalIDByTenantID(t.Context(), tenant, "telegram")
+	if err != nil {
+		t.Fatalf("known tenant: %v", err)
+	}
+	if want := strconv.FormatInt(telegramID, 10); externalID != want {
+		t.Errorf("known tenant = %q, want %q", externalID, want)
+	}
+
+	if _, err := stub.GetExternalIDByTenantID(t.Context(), uuid.New(), "telegram"); !errors.Is(err, errs.ErrTenantNotFound) {
+		t.Errorf("unknown tenant: err = %v, want errs.ErrTenantNotFound", err)
+	}
+
+	_, err = stub.GetExternalIDByTenantID(t.Context(), tenant, "whatsapp")
+	if err == nil || errors.Is(err, errs.ErrTenantNotFound) {
+		t.Errorf("unsupported channel of a tenant: err = %v, want an error other than errs.ErrTenantNotFound", err)
+	}
 }
 
 func TestMaintenanceCase(t *testing.T) {
@@ -412,6 +429,165 @@ func TestAppendMessageStatus(t *testing.T) {
 						t.Errorf("after a message by the %s: status = %q, escalated = %v, want %q, %v", s.author, got.Status, got.Escalated, want, escalated)
 					}
 				}
+			}
+		})
+	}
+}
+
+// gatewayFunc is a Gateway that calls the function for each message.
+type gatewayFunc func(ctx context.Context, tenantID uuid.UUID, text string) error
+
+func (f gatewayFunc) SendMessageToTenant(ctx context.Context, tenantID uuid.UUID, text string) error {
+	return f(ctx, tenantID, text)
+}
+
+func TestSendMessageToTenant(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	asManager := func(uuid.UUID) Scope { return AsManager(manager) }
+	blocked := errors.New("bot was blocked by the user")
+
+	for name, tt := range map[string]struct {
+		scope      func(tenant uuid.UUID) Scope
+		author     Author
+		escalated  bool
+		sendErr    error
+		wantStatus Status
+	}{
+		"manager":                           {scope: asManager, author: AuthorManager, escalated: true, wantStatus: StatusWaitingOnTenant},
+		"manager, never escalated":          {scope: asManager, author: AuthorManager, wantStatus: StatusBotHandling},
+		"bot":                               {scope: AsTenant, author: AuthorBot, escalated: true, wantStatus: StatusNeedsManager},
+		"sending the manager's reply fails": {scope: asManager, author: AuthorManager, escalated: true, sendErr: blocked, wantStatus: StatusNeedsManager},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			before, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if tt.escalated {
+				if err := svc.Escalate(t.Context(), tenant, before.ID, ReasonTenantAsked); err != nil {
+					t.Fatalf("Escalate: %v", err)
+				}
+			}
+			var sent []string
+			svc.SetGateway(gatewayFunc(func(_ context.Context, to uuid.UUID, text string) error {
+				if to != tenant {
+					t.Errorf("sent to tenant %s, want %s", to, tenant)
+				}
+				sent = append(sent, text)
+				return tt.sendErr
+			}))
+
+			msg, err := svc.SendMessageToTenant(t.Context(), tt.scope(tenant), before.ID, tt.author, "I'll send someone")
+
+			if !errors.Is(err, tt.sendErr) {
+				t.Fatalf("err = %v, want %v", err, tt.sendErr)
+			}
+			if !slices.Equal(sent, []string{"I'll send someone"}) {
+				t.Errorf("sent %q, want the message once", sent)
+			}
+			after, err := svc.Get(t.Context(), AsTenant(tenant), before.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if after.Status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", after.Status, tt.wantStatus)
+			}
+			if tt.sendErr != nil {
+				if len(after.Messages) != 1 || !after.LastMessageAt.Equal(before.LastMessageAt) {
+					t.Errorf("messages = %q, LastMessageAt = %v, want them unchanged", thread(after), after.LastMessageAt)
+				}
+				return
+			}
+			want := []string{"tenant: kitchen tap is leaking", string(tt.author) + ": I'll send someone"}
+			if got := thread(after); !slices.Equal(got, want) {
+				t.Fatalf("messages = %q, want %q", got, want)
+			}
+			if after.Messages[1] != msg {
+				t.Errorf("returned %+v, want the saved message %+v", msg, after.Messages[1])
+			}
+			if !after.LastMessageAt.After(before.LastMessageAt) {
+				t.Errorf("LastMessageAt = %v, want later than %v", after.LastMessageAt, before.LastMessageAt)
+			}
+		})
+	}
+}
+
+func TestSendMessageToTenantOutOfScope(t *testing.T) {
+	svc, db := setup(t)
+	m1, m2 := db.addManager(), db.addManager()
+	tenantA, tenantB := db.addTenant(m1), db.addTenant(m2)
+	inq, err := svc.Create(t.Context(), tenantA, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	svc.SetGateway(gatewayFunc(func(context.Context, uuid.UUID, string) error {
+		t.Error("the message was sent")
+		return nil
+	}))
+
+	for name, scope := range map[string]Scope{"tenant B": AsTenant(tenantB), "manager M2": AsManager(m2)} {
+		if _, err := svc.SendMessageToTenant(t.Context(), scope, inq.ID, AuthorManager, "hi"); !errors.Is(err, errs.ErrInquiryNotFound) {
+			t.Errorf("as %s: err = %v, want errs.ErrInquiryNotFound", name, err)
+		}
+	}
+
+	got, err := svc.Get(t.Context(), AsTenant(tenantA), inq.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if len(got.Messages) != 1 {
+		t.Errorf("messages = %q, want only the tenant's", thread(got))
+	}
+}
+
+// A tenant's message must not wait for a send, and the manager must not miss it.
+func TestTenantMessageDuringSend(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+
+	for author, scope := range map[Author]func(tenant uuid.UUID) Scope{
+		AuthorManager: func(uuid.UUID) Scope { return AsManager(manager) },
+		AuthorBot:     AsTenant,
+	} {
+		t.Run(string(author), func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := svc.Escalate(t.Context(), tenant, inq.ID, ReasonTenantAsked); err != nil {
+				t.Fatalf("Escalate: %v", err)
+			}
+			var during Inquiry
+			svc.SetGateway(gatewayFunc(func(ctx context.Context, _ uuid.UUID, _ string) error {
+				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if _, err := svc.AppendMessage(ctx, AsTenant(tenant), inq.ID, AuthorTenant, "now the floor is wet"); err != nil {
+					return err
+				}
+				var err error
+				during, err = svc.Get(ctx, AsTenant(tenant), inq.ID)
+				return err
+			}))
+
+			if _, err := svc.SendMessageToTenant(t.Context(), scope(tenant), inq.ID, author, "I'll send someone"); err != nil {
+				t.Fatalf("SendMessageToTenant: %v", err)
+			}
+
+			got, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if len(got.Messages) != 3 {
+				t.Errorf("messages = %q, want all 3", thread(got))
+			}
+			if got.Status != StatusNeedsManager {
+				t.Errorf("status = %q, want %q", got.Status, StatusNeedsManager)
+			}
+			if !got.LastMessageAt.Equal(during.LastMessageAt) {
+				t.Errorf("LastMessageAt = %v, want the tenant's %v", got.LastMessageAt, during.LastMessageAt)
 			}
 		})
 	}

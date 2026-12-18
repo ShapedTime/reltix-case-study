@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 	"uuid"
 
@@ -41,6 +42,10 @@ type messageResponse struct {
 	Author    inquiry.Author `json:"author"`
 	Body      string         `json:"body"`
 	CreatedAt time.Time      `json:"created_at"`
+}
+
+type replyRequest struct {
+	Text string `json:"text"`
 }
 
 // handleListManagers feeds the manager picker, which stands in for a login.
@@ -120,9 +125,48 @@ func (s *Service) handleGetInquiry(w http.ResponseWriter, r *http.Request) {
 		Messages:        make([]messageResponse, 0, len(inq.Messages)),
 	}
 	for _, m := range inq.Messages {
-		resp.Messages = append(resp.Messages, messageResponse{ID: m.ID, Author: m.Author, Body: m.Body, CreatedAt: m.CreatedAt})
+		resp.Messages = append(resp.Messages, newMessageResponse(m))
 	}
 	writeJSON(w, resp)
+}
+
+// handleSendMessageToTenant sends the manager's reply to the tenant and returns
+// the saved message. If it fails, nothing was saved, so the manager can try again.
+func (s *Service) handleSendMessageToTenant(w http.ResponseWriter, r *http.Request) {
+	managerID, ok := identifyManager(r)
+	if !ok {
+		http.Error(w, managerIDHeader+" must be a manager id", http.StatusUnauthorized)
+		return
+	}
+	inquiryID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, errs.ErrInquiryNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	var req replyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		http.Error(w, "text is required", http.StatusBadRequest)
+		return
+	}
+
+	// Closing the browser must not stop this halfway: the tenant could get a
+	// message that isn't saved.
+	ctx := context.WithoutCancel(r.Context())
+	msg, err := s.inquiries.SendMessageToTenant(ctx, inquiry.AsManager(managerID), inquiryID, inquiry.AuthorManager, req.Text)
+	if errors.Is(err, errs.ErrInquiryNotFound) {
+		http.Error(w, errs.ErrInquiryNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.Error("send message to tenant", "inquiry_id", inquiryID, "err", err)
+		http.Error(w, "failed to send the message", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, newMessageResponse(msg))
 }
 
 // identifyManager returns the manager making the request, or false if the
@@ -162,6 +206,10 @@ func newInquiryResponse(inq inquiry.Inquiry, tenantName string) inquiryResponse 
 		CreatedAt:     inq.CreatedAt,
 		LastMessageAt: inq.LastMessageAt,
 	}
+}
+
+func newMessageResponse(m inquiry.Message) messageResponse {
+	return messageResponse{ID: m.ID, Author: m.Author, Body: m.Body, CreatedAt: m.CreatedAt}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

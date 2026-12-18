@@ -28,7 +28,7 @@ One Go binary. `cmd/server` wires the `internal/` packages that call each other 
 - `orchestrator`: runs the flow below. The only caller of the agents. Its `ToolEngine` defines and runs the process agent's tools.
 - `agent`: LLM calls (historic, categorizer, process). The process agent is the "main agent" of the docs. Prompts are templates in `prompts/`, embedded in the binary.
 - `llm`: provider-neutral request types and the Anthropic client; the only package that imports the SDK.
-- `inquiry`: owns inquiries and messages in Postgres. Used by `orchestrator` and `inbox`.
+- `inquiry`: owns inquiries and messages in Postgres. Used by `orchestrator` and `inbox`. `SendMessageToTenant` saves a message and sends it through `gateway` in one transaction, so a failed send saves nothing; `AppendMessage` only saves.
 - `inbox`: HTTP API for the React frontend. Identifies the manager and goes through `inquiry` for data, no SQL of its own.
 
 `cmd/server` runs one HTTP server. Each service with HTTP routes exposes `RegisterRoutes(*router.Group)` and is mounted under its own prefix (`/gateway`, later `/inbox`). `POST /gateway/inbound` drives the whole flow without Telegram and must only exist when `env` is `dev`.
@@ -51,7 +51,7 @@ The existing platform is stubbed in Postgres (`platform` schema). `inquiry` open
 - Every inquiry read or write is scoped to a tenant or a manager. Out of scope returns "not found".
 - The server connects as role `reltix_app` so row-level security applies. Each transaction on `inquiry` tables sets exactly one of `app.tenant_id` or `app.manager_id`, locally to the transaction. Queries still filter explicitly.
 - Prompts contain only the current tenant's data. It goes into an agent's YAML input, never into a prompt template.
-- Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated` for this, never `status`, which moves on: `AppendMessage` sets an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's.
+- Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated` for this, never `status`, which moves on: `AppendMessage` and `SendMessageToTenant` set an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's.
 - On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox.
 - An unknown sender gets a generic reply.
 

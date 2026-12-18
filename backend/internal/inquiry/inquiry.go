@@ -20,6 +20,11 @@ type Config struct {
 type Service struct {
 	pool                 *pgxpool.Pool
 	ExternalPlatformStub *ExternalPlatformStub
+	gateway              Gateway
+}
+
+type Gateway interface {
+	SendMessageToTenant(ctx context.Context, tenantID uuid.UUID, text string) error
 }
 
 // New connects to the database and fails if it is unreachable, not migrated, or
@@ -38,14 +43,22 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 
-	// The stub gets its own connections. CreateMaintenanceCase calls it while
-	// holding one of ours, so with a shared pool concurrent calls could deadlock.
+	// The stub gets its own connections. CreateMaintenanceCase and, through the
+	// gateway, SendMessageToTenant call it while holding one of ours, so with a
+	// shared pool concurrent calls could deadlock.
 	platformPool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("open platform stub database: %w", err)
 	}
 	return &Service{pool: pool, ExternalPlatformStub: NewExternalPlatformStub(platformPool)}, nil
+}
+
+// SetGateway sets the gateway that SendMessageToTenant sends through. It is not
+// an argument of New, because the gateway needs the orchestrator, which needs
+// this service. Call it before the service is used.
+func (s *Service) SetGateway(gateway Gateway) {
+	s.gateway = gateway
 }
 
 func checkRowSecurity(ctx context.Context, pool *pgxpool.Pool) error {
@@ -97,6 +110,34 @@ func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid
 	})
 	if err != nil {
 		return Message{}, fmt.Errorf("append message: %w", err)
+	}
+	return msg, nil
+}
+
+// SendMessageToTenant adds a message to an inquiry within the scope and sends it
+// to the tenant. If sending fails, nothing is saved. The inquiry's status changes
+// as in AppendMessage.
+func (s *Service) SendMessageToTenant(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author, body string) (Message, error) {
+	var msg Message
+	err := s.withScope(ctx, scope, func(db store) error {
+		inq, err := db.selectInquiry(ctx, scope, inquiryID)
+		if err != nil {
+			return err
+		}
+		msg, err = db.insertMessage(ctx, inquiryID, inq.TenantID, direction(author), author, body)
+		if err != nil {
+			return err
+		}
+		if err := s.gateway.SendMessageToTenant(ctx, inq.TenantID, body); err != nil {
+			return err
+		}
+		// Last, because it locks the inquiry: new messages from the tenant would
+		// have to wait for the send.
+		_, err = db.touchInquiry(ctx, scope, inquiryID, author)
+		return err
+	})
+	if err != nil {
+		return Message{}, fmt.Errorf("send message to tenant: %w", err)
 	}
 	return msg, nil
 }

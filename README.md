@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server receives messages from a Telegram bot or the development endpoint, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, so tenants get no answer. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one. The process agent can answer an inquiry with the instructions and tools of its category, and the orchestrator runs its tool calls (involve a manager, set a missing category, open or check a maintenance case). Nothing calls any of these yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow is not built yet.
+**Status:** in progress. The server receives messages from a Telegram bot or the development endpoint, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet, so tenants get no answer. The inbox API lists managers and shows a manager their tenants' inquiries, and can send a manager's reply to the tenant. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one. The process agent can answer an inquiry with the instructions and tools of its category, and the orchestrator runs its tool calls (involve a manager, set a missing category, open or check a maintenance case). Nothing calls any of these yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open or answer an inquiry yet. The rest of the agent flow is not built yet.
 
 ## Setup
 
@@ -52,6 +52,13 @@ Read the inbox API as a manager. The other seeded manager's id ends in 2:
 curl http://127.0.0.1:8080/inbox/managers
 curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries
 curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries/<id>
+```
+
+Reply to the tenant as the manager. Without a Telegram bot token, the reply is only saved and logged. With one, it fails for tenants that aren't linked to a Telegram account (see below):
+
+```sh
+curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries/<id>/reply \
+  -d '{"text": "Someone will come by tomorrow morning."}'
 ```
 
 pgAdmin runs on http://localhost:5050. Its login is in `compose.yml`; the database credentials are in `.env`.

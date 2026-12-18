@@ -29,6 +29,7 @@ type PlatformRecords interface {
 type Inquiries interface {
 	ListByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.Inquiry, error)
 	Get(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID) (inquiry.Inquiry, error)
+	SendMessageToTenant(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error)
 }
 
 func New(cfg Config, platform PlatformRecords, inquiries Inquiries) *Service {
@@ -39,5 +40,6 @@ func (s *Service) RegisterRoutes(r *router.Group) {
 	r.HandleFunc("GET /managers", s.allowFrontend(s.handleListManagers))
 	r.HandleFunc("GET /inquiries", s.allowFrontend(s.handleListInquiries))
 	r.HandleFunc("GET /inquiries/{id}", s.allowFrontend(s.handleGetInquiry))
+	r.HandleFunc("POST /inquiries/{id}/reply", s.allowFrontend(s.handleSendMessageToTenant))
 	r.HandleFunc("OPTIONS /", s.allowFrontend(handlePreflight))
 }

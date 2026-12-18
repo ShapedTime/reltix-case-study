@@ -46,6 +46,7 @@ func main() {
 	orchestratorSvc := orchestrator.New(agentSvc, inquirySvc)
 
 	gw := gateway.New(cfg.Gateway, inquirySvc.ExternalPlatformStub, orchestratorSvc)
+	inquirySvc.SetGateway(gw)
 	inboxSvc := inbox.New(cfg.Inbox, inquirySvc.ExternalPlatformStub, inquirySvc)
 
 	go gw.Poll(context.Background())

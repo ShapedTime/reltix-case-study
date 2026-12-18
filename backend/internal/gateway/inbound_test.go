@@ -35,6 +35,19 @@ func (f *fakeTenants) GetTenantIDByExternalID(_ context.Context, externalID stri
 	return id, nil
 }
 
+func (f *fakeTenants) GetExternalIDByTenantID(_ context.Context, tenantID uuid.UUID, channel string) (string, error) {
+	f.gotChannel = channel
+	if f.err != nil {
+		return "", f.err
+	}
+	for externalID, id := range f.ids {
+		if id == tenantID {
+			return externalID, nil
+		}
+	}
+	return "", errs.ErrTenantNotFound
+}
+
 // fakeOrchestrator records the messages it receives and returns err.
 type fakeOrchestrator struct {
 	err   error

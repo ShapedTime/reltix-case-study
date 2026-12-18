@@ -78,11 +78,24 @@ func (f fakeInquiries) Get(_ context.Context, scope inquiry.Scope, id uuid.UUID)
 	return tapInquiry, nil
 }
 
+// SendMessageToTenant returns the message as saved. Like the real one, it fails if
+// the context is cancelled.
+func (f fakeInquiries) SendMessageToTenant(ctx context.Context, scope inquiry.Scope, id uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error) {
+	if f.err != nil || ctx.Err() != nil {
+		return inquiry.Message{}, errors.Join(f.err, ctx.Err())
+	}
+	if scope != inquiry.AsManager(managerID) || id != inquiryID {
+		return inquiry.Message{}, fmt.Errorf("send message to tenant: %w", errs.ErrInquiryNotFound)
+	}
+	return inquiry.Message{ID: messageID, Author: author, Body: body, CreatedAt: createdAt}, nil
+}
+
 func TestInbox(t *testing.T) {
 	const (
 		managers  = "/inbox/managers"
 		inquiries = "/inbox/inquiries"
 		detail    = "/inbox/inquiries/c0000000-0000-4000-8000-000000000001"
+		reply     = detail + "/reply"
 
 		fields = `"id":"c0000000-0000-4000-8000-000000000001","reference":"R-26-1000",` +
 			`"tenant_id":"b0000000-0000-4000-8000-000000000001","tenant_name":"Anna Schmidt",` +
@@ -90,6 +103,10 @@ func TestInbox(t *testing.T) {
 			`"created_at":"2026-12-18T09:00:00Z","last_message_at":"2026-12-18T09:01:00Z"`
 		messages = `[{"id":"d0000000-0000-4000-8000-000000000001","author":"tenant",` +
 			`"body":"kitchen tap is leaking","created_at":"2026-12-18T09:00:00Z"}]`
+
+		replyBody = `{"text":"I'll send someone"}`
+		replied   = `{"id":"d0000000-0000-4000-8000-000000000001","author":"manager",` +
+			`"body":"I'll send someone","created_at":"2026-12-18T09:00:00Z"}`
 	)
 	mia, other := managerID.String(), uuid.New().String()
 	down := errors.New("database down")
@@ -99,6 +116,7 @@ func TestInbox(t *testing.T) {
 		method    string // GET when empty
 		target    string
 		manager   string // X-Manager-ID, not sent when empty
+		body      string
 		platform  fakePlatform
 		inquiries fakeInquiries
 		want      int
@@ -125,13 +143,22 @@ func TestInbox(t *testing.T) {
 		{name: "get fails", target: detail, manager: mia, inquiries: fakeInquiries{err: down}, want: http.StatusInternalServerError, wantBody: "failed to get inquiry"},
 		{name: "get tenant names fail", target: detail, manager: mia, platform: fakePlatform{tenantsErr: down}, want: http.StatusInternalServerError, wantBody: "failed to get inquiry"},
 		{name: "get is read-only", method: http.MethodDelete, target: detail, manager: mia, want: http.StatusMethodNotAllowed},
+
+		{name: "reply", method: http.MethodPost, target: reply, manager: mia, body: replyBody, want: http.StatusOK, wantBody: replied},
+		{name: "reply as another manager", method: http.MethodPost, target: reply, manager: other, body: replyBody, want: http.StatusNotFound, wantBody: "inquiry not found"},
+		{name: "reply to unknown id", method: http.MethodPost, target: inquiries + "/" + other + "/reply", manager: mia, body: replyBody, want: http.StatusNotFound, wantBody: "inquiry not found"},
+		{name: "reply to malformed id", method: http.MethodPost, target: inquiries + "/1/reply", manager: mia, body: replyBody, want: http.StatusNotFound, wantBody: "inquiry not found"},
+		{name: "reply without manager", method: http.MethodPost, target: reply, body: replyBody, want: http.StatusUnauthorized},
+		{name: "reply with malformed JSON", method: http.MethodPost, target: reply, manager: mia, body: `{"text":`, want: http.StatusBadRequest, wantBody: "invalid JSON body"},
+		{name: "reply with blank text", method: http.MethodPost, target: reply, manager: mia, body: `{"text":"  "}`, want: http.StatusBadRequest, wantBody: "text is required"},
+		{name: "reply fails", method: http.MethodPost, target: reply, manager: mia, body: replyBody, inquiries: fakeInquiries{err: down}, want: http.StatusInternalServerError, wantBody: "failed to send the message"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			New(Config{}, tt.platform, tt.inquiries).RegisterRoutes(router.NewGroup(mux, "/inbox"))
-			req := httptest.NewRequest(tt.method, tt.target, nil)
+			req := httptest.NewRequest(tt.method, tt.target, strings.NewReader(tt.body))
 			if tt.manager != "" {
 				req.Header.Set("X-Manager-ID", tt.manager)
 			}
@@ -152,6 +179,22 @@ func TestInbox(t *testing.T) {
 	}
 }
 
+func TestReplyContinuesAfterClientDisconnects(t *testing.T) {
+	mux := http.NewServeMux()
+	New(Config{}, fakePlatform{}, fakeInquiries{}).RegisterRoutes(router.NewGroup(mux, "/inbox"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/inbox/inquiries/"+inquiryID.String()+"/reply", strings.NewReader(`{"text":"hi"}`))
+	req.Header.Set("X-Manager-ID", managerID.String())
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
 func TestInboxAllowsFrontendOrigin(t *testing.T) {
 	const origin = "http://localhost:5173"
 
@@ -164,6 +207,7 @@ func TestInboxAllowsFrontendOrigin(t *testing.T) {
 	}{
 		{"preflight for the list", http.MethodOptions, "/inbox/inquiries", "", http.StatusNoContent},
 		{"preflight for an inquiry", http.MethodOptions, "/inbox/inquiries/" + inquiryID.String(), "", http.StatusNoContent},
+		{"preflight for a reply", http.MethodOptions, "/inbox/inquiries/" + inquiryID.String() + "/reply", "", http.StatusNoContent},
 		{"managers", http.MethodGet, "/inbox/managers", "", http.StatusOK},
 		{"list", http.MethodGet, "/inbox/inquiries", managerID.String(), http.StatusOK},
 		{"get", http.MethodGet, "/inbox/inquiries/" + inquiryID.String(), managerID.String(), http.StatusOK},
@@ -188,8 +232,8 @@ func TestInboxAllowsFrontendOrigin(t *testing.T) {
 			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
 				t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, origin)
 			}
-			if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "X-Manager-ID" {
-				t.Errorf("Access-Control-Allow-Headers = %q, want X-Manager-ID", got)
+			if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "X-Manager-ID, Content-Type" {
+				t.Errorf("Access-Control-Allow-Headers = %q, want X-Manager-ID, Content-Type", got)
 			}
 		})
 	}

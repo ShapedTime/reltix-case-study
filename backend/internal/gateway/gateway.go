@@ -39,6 +39,7 @@ type Service struct {
 
 type TenantRecordsProvider interface {
 	GetTenantIDByExternalID(ctx context.Context, externalID string, channel string) (uuid.UUID, error)
+	GetExternalIDByTenantID(ctx context.Context, tenantID uuid.UUID, channel string) (string, error)
 }
 
 type Orchestrator interface {

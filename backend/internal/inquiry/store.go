@@ -43,14 +43,18 @@ func (db store) insertMessage(ctx context.Context, inquiryID, tenantID uuid.UUID
 // its tenant. It sets last_message_at to now. If the inquiry was escalated, a
 // manager's message also sets waiting_on_tenant and the tenant's needs_manager.
 // It returns errs.ErrInquiryNotFound if the inquiry is not within the scope.
+//
+// now() is when the transaction started. A later last_message_at means that
+// another message was saved since, while this one was being sent. It is kept, and
+// so is the status, or the manager would miss a message from the tenant.
 func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author) (uuid.UUID, error) {
 	var tenantID uuid.UUID
 	var err error
 	if scope.isManager() {
 		err = db.tx.QueryRow(ctx, `
 			UPDATE inquiry.inquiries
-			SET status = CASE WHEN escalation_reason IS NOT NULL THEN 'waiting_on_tenant' ELSE status END,
-			    last_message_at = now(), updated_at = now()
+			SET status = CASE WHEN escalation_reason IS NOT NULL AND last_message_at <= now() THEN 'waiting_on_tenant' ELSE status END,
+			    last_message_at = GREATEST(last_message_at, now()), updated_at = now()
 			WHERE id = $1
 			  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
 			RETURNING tenant_id`,
@@ -59,7 +63,7 @@ func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UU
 		err = db.tx.QueryRow(ctx, `
 			UPDATE inquiry.inquiries
 			SET status = CASE WHEN escalation_reason IS NOT NULL AND $3 = 'tenant' THEN 'needs_manager' ELSE status END,
-			    last_message_at = now(), updated_at = now()
+			    last_message_at = GREATEST(last_message_at, now()), updated_at = now()
 			WHERE id = $1
 			  AND tenant_id = $2
 			RETURNING tenant_id`,

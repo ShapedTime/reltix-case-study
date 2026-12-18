@@ -42,6 +42,28 @@ func (s *ExternalPlatformStub) GetTenantIDByExternalID(ctx context.Context, exte
 	return tenantID, nil
 }
 
+// GetExternalIDByTenantID returns the tenant's identity on the channel. It
+// returns errs.ErrTenantNotFound if the tenant doesn't exist.
+func (s *ExternalPlatformStub) GetExternalIDByTenantID(ctx context.Context, tenantID uuid.UUID, channel string) (string, error) {
+	if channel != "telegram" {
+		return "", errors.New("unsupported channel: " + channel)
+	}
+
+	var externalID string
+	err := s.pool.QueryRow(
+		ctx,
+		`SELECT telegram_user_id::text FROM platform.tenants WHERE id = $1`,
+		tenantID,
+	).Scan(&externalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errs.ErrTenantNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return externalID, nil
+}
+
 // ListManagers returns all managers, by name.
 func (s *ExternalPlatformStub) ListManagers(ctx context.Context) ([]Manager, error) {
 	rows, _ := s.pool.Query(ctx, `
