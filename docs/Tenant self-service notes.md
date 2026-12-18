@@ -2,7 +2,7 @@
 **Users:**
 - Tenants
 - Property managers
-- Property owners *
+- Property owners*
 
 **Needs:**
 - Tenants:
