@@ -20,7 +20,7 @@ func (f llmFunc) Generate(_ context.Context, req llm.Request) (string, error) {
 	return f(req)
 }
 
-var testConfig = Config{InquirySummary: testSettings, Historic: testSettings}
+var testConfig = Config{InquirySummary: testSettings, Historic: testSettings, Categorizer: testSettings}
 
 func newTestService(t *testing.T, model LLM) *Service {
 	t.Helper()
@@ -122,8 +122,9 @@ func TestNewRejectsInvalidSettings(t *testing.T) {
 	}
 	for name, settings := range invalid {
 		for agent, cfg := range map[string]Config{
-			"inquiry summary": {InquirySummary: settings, Historic: testSettings},
-			"historic":        {InquirySummary: testSettings, Historic: settings},
+			"inquiry summary": {InquirySummary: settings, Historic: testSettings, Categorizer: testSettings},
+			"historic":        {InquirySummary: testSettings, Historic: settings, Categorizer: testSettings},
+			"categorizer":     {InquirySummary: testSettings, Historic: testSettings, Categorizer: settings},
 		} {
 			t.Run(agent+" "+name, func(t *testing.T) {
 				if _, err := New(cfg, &fakeLLM{}); err == nil {

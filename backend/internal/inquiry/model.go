@@ -9,7 +9,6 @@ type Category string
 
 const (
 	CategoryRepair      Category = "repair"
-	CategoryStatus      Category = "status"
 	CategoryGeneralInfo Category = "general_info"
 )
 
@@ -35,7 +34,7 @@ type Inquiry struct {
 	ID            uuid.UUID `db:"id"`
 	Reference     string    `db:"reference"` // human-friendly, sent to the tenant
 	TenantID      uuid.UUID `db:"tenant_id"`
-	Category      Category  `db:"category"` // empty when not categorized
+	Category      Category  `db:"category"` // empty when no category fits or the LLM failed
 	Status        Status    `db:"status"`
 	CreatedAt     time.Time `db:"created_at"`
 	LastMessageAt time.Time `db:"last_message_at"`

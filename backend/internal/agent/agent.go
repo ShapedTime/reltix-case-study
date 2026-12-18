@@ -15,6 +15,7 @@ import (
 type Config struct {
 	InquirySummary llm.Settings `koanf:"inquiry_summary"`
 	Historic       llm.Settings `koanf:"historic"`
+	Categorizer    llm.Settings `koanf:"categorizer"`
 }
 
 // LLM is the language model the agents run on. Tests replace it to script a
@@ -26,6 +27,7 @@ type LLM interface {
 type Service struct {
 	inquirySummary *inquirySummaryAgent
 	historic       *historicAgent
+	categorizer    *categorizerAgent
 }
 
 func New(cfg Config, model LLM) (*Service, error) {
@@ -35,9 +37,13 @@ func New(cfg Config, model LLM) (*Service, error) {
 	if err := cfg.Historic.Validate(); err != nil {
 		return nil, fmt.Errorf("agent.historic: %w", err)
 	}
+	if err := cfg.Categorizer.Validate(); err != nil {
+		return nil, fmt.Errorf("agent.categorizer: %w", err)
+	}
 	return &Service{
 		inquirySummary: NewInquirySummaryAgent(model, cfg.InquirySummary),
 		historic:       NewHistoricAgent(model, cfg.Historic),
+		categorizer:    NewCategorizerAgent(model, cfg.Categorizer),
 	}, nil
 }
 
@@ -76,6 +82,13 @@ func (s *Service) MatchMessageToPastInquiries(ctx context.Context, text string, 
 	}
 
 	return s.historic.MatchMessageToPastInquiries(ctx, text, summaries)
+}
+
+// CategorizeMessage returns the category of a message that starts a new inquiry,
+// or an empty category if none fits. Messages that belong to an existing inquiry
+// keep its category, so don't call it for them.
+func (s *Service) CategorizeMessage(ctx context.Context, text string) (inquiry.Category, error) {
+	return s.categorizer.CategorizeMessage(ctx, text)
 }
 
 func (s *Service) ProcessInquiry(inquiry inquiry.Inquiry, text string) (response, toolCall string, err error) {

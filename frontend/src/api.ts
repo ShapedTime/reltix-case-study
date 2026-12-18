@@ -12,7 +12,7 @@ export type Inquiry = {
   reference: string
   tenant_id: string
   tenant_name: string
-  category: 'repair' | 'status' | 'general_info' | '' // empty when not categorized
+  category: 'repair' | 'general_info' | '' // empty when not categorized
   status: 'bot_handling' | 'needs_manager' | 'waiting_on_tenant' | 'resolved'
   created_at: string
   last_message_at: string

@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, and the historic agent can match a message to one of the tenant's past inquiries from their summaries, but nothing calls either yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow and Telegram polling are not built yet.
+**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, the historic agent can match a message to one of the tenant's past inquiries from their summaries, and the categorizer can sort a message that starts a new one, but nothing calls them yet, so the inbox only shows the seeded demo inquiries. The frontend has a manager picker and an inquiry list; it can't open an inquiry yet. The rest of the agent flow and Telegram polling are not built yet.
 
 ## Setup
 
@@ -73,6 +73,9 @@ Defaults are in `backend/config.yml`. Override them with `RELTIX_*` environment 
 | `agent.historic.model` | `RELTIX_AGENT__HISTORIC__MODEL` | `claude-sonnet-5-5` |
 | `agent.historic.max_tokens` | `RELTIX_AGENT__HISTORIC__MAX_TOKENS` | `16000` |
 | `agent.historic.effort` | `RELTIX_AGENT__HISTORIC__EFFORT` | the model's default (or `low` … `max`) |
+| `agent.categorizer.model` | `RELTIX_AGENT__CATEGORIZER__MODEL` | `claude-haiku-5-5` |
+| `agent.categorizer.max_tokens` | `RELTIX_AGENT__CATEGORIZER__MAX_TOKENS` | `16000` |
+| `agent.categorizer.effort` | `RELTIX_AGENT__CATEGORIZER__EFFORT` | the model's default (or `low` … `max`) |
 
 In Docker, the server only gets the variables listed under `backend` in `compose.yml`; add any other override there.
 

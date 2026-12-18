@@ -6,7 +6,6 @@ import { loadManager } from './selected-manager'
 
 const categoryLabels: Record<Inquiry['category'], string> = {
   repair: 'Repair',
-  status: 'Status',
   general_info: 'General info',
   '': 'Not categorized',
 }
