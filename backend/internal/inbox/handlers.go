@@ -1,0 +1,172 @@
+package inbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+	"uuid"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/errs"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
+)
+
+const managerIDHeader = "X-Manager-ID"
+
+type managerResponse struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+type inquiryResponse struct {
+	ID            uuid.UUID        `json:"id"`
+	Reference     string           `json:"reference"`
+	TenantID      uuid.UUID        `json:"tenant_id"`
+	TenantName    string           `json:"tenant_name"`
+	Category      inquiry.Category `json:"category"` // empty when not categorized
+	Status        inquiry.Status   `json:"status"`
+	CreatedAt     time.Time        `json:"created_at"`
+	LastMessageAt time.Time        `json:"last_message_at"`
+}
+
+type inquiryDetailResponse struct {
+	inquiryResponse
+	Messages []messageResponse `json:"messages"` // oldest first
+}
+
+type messageResponse struct {
+	ID        uuid.UUID      `json:"id"`
+	Author    inquiry.Author `json:"author"`
+	Body      string         `json:"body"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+// handleListManagers feeds the manager picker, which stands in for a login.
+func (s *Service) handleListManagers(w http.ResponseWriter, r *http.Request) {
+	managers, err := s.platform.ListManagers(r.Context())
+	if err != nil {
+		slog.Error("list managers", "err", err)
+		http.Error(w, "failed to list managers", http.StatusInternalServerError)
+		return
+	}
+
+	resp := make([]managerResponse, 0, len(managers))
+	for _, m := range managers {
+		resp = append(resp, managerResponse{ID: m.ID, Name: m.Name})
+	}
+	writeJSON(w, resp)
+}
+
+func (s *Service) handleListInquiries(w http.ResponseWriter, r *http.Request) {
+	managerID, ok := identifyManager(r)
+	if !ok {
+		http.Error(w, managerIDHeader+" must be a manager id", http.StatusUnauthorized)
+		return
+	}
+
+	inqs, err := s.inquiries.ListByManager(r.Context(), managerID)
+	if err != nil {
+		slog.Error("list inquiries", "err", err)
+		http.Error(w, "failed to list inquiries", http.StatusInternalServerError)
+		return
+	}
+	names, err := s.tenantNames(r.Context(), managerID)
+	if err != nil {
+		slog.Error("load tenant names", "err", err)
+		http.Error(w, "failed to list inquiries", http.StatusInternalServerError)
+		return
+	}
+
+	resp := make([]inquiryResponse, 0, len(inqs))
+	for _, inq := range inqs {
+		resp = append(resp, newInquiryResponse(inq, names[inq.TenantID]))
+	}
+	writeJSON(w, resp)
+}
+
+func (s *Service) handleGetInquiry(w http.ResponseWriter, r *http.Request) {
+	managerID, ok := identifyManager(r)
+	if !ok {
+		http.Error(w, managerIDHeader+" must be a manager id", http.StatusUnauthorized)
+		return
+	}
+	inquiryID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, errs.ErrInquiryNotFound.Error(), http.StatusNotFound)
+		return
+	}
+
+	inq, err := s.inquiries.Get(r.Context(), inquiry.AsManager(managerID), inquiryID)
+	if errors.Is(err, errs.ErrInquiryNotFound) {
+		http.Error(w, errs.ErrInquiryNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.Error("get inquiry", "err", err)
+		http.Error(w, "failed to get inquiry", http.StatusInternalServerError)
+		return
+	}
+	names, err := s.tenantNames(r.Context(), managerID)
+	if err != nil {
+		slog.Error("load tenant names", "err", err)
+		http.Error(w, "failed to get inquiry", http.StatusInternalServerError)
+		return
+	}
+
+	resp := inquiryDetailResponse{
+		inquiryResponse: newInquiryResponse(inq, names[inq.TenantID]),
+		Messages:        make([]messageResponse, 0, len(inq.Messages)),
+	}
+	for _, m := range inq.Messages {
+		resp.Messages = append(resp.Messages, messageResponse{ID: m.ID, Author: m.Author, Body: m.Body, CreatedAt: m.CreatedAt})
+	}
+	writeJSON(w, resp)
+}
+
+// identifyManager returns the manager making the request, or false if the
+// header is missing or not a manager id.
+//
+// TODO: replace the header with a real login and take the manager from a
+// verified JWT. Until then a caller can claim to be any manager.
+func identifyManager(r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.Header.Get(managerIDHeader))
+	if err != nil || id == uuid.Nil() {
+		return uuid.Nil(), false
+	}
+	return id, true
+}
+
+// tenantNames returns the names of the manager's tenants by tenant id.
+func (s *Service) tenantNames(ctx context.Context, managerID uuid.UUID) (map[uuid.UUID]string, error) {
+	tenants, err := s.platform.ListTenantsByManager(ctx, managerID)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[uuid.UUID]string, len(tenants))
+	for _, t := range tenants {
+		names[t.ID] = t.Name
+	}
+	return names, nil
+}
+
+func newInquiryResponse(inq inquiry.Inquiry, tenantName string) inquiryResponse {
+	return inquiryResponse{
+		ID:            inq.ID,
+		Reference:     inq.Reference,
+		TenantID:      inq.TenantID,
+		TenantName:    tenantName,
+		Category:      inq.Category,
+		Status:        inq.Status,
+		CreatedAt:     inq.CreatedAt,
+		LastMessageAt: inq.LastMessageAt,
+	}
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("write response", "err", err)
+	}
+}

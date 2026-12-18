@@ -1,0 +1,36 @@
+// Package inbox is the HTTP API behind the managers' web inbox.
+package inbox
+
+import (
+	"context"
+	"uuid"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/router"
+)
+
+type Service struct {
+	platform  PlatformRecords
+	inquiries Inquiries
+}
+
+// PlatformRecords reads managers and tenants from the existing platform.
+type PlatformRecords interface {
+	ListManagers(ctx context.Context) ([]inquiry.Manager, error)
+	ListTenantsByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.Tenant, error)
+}
+
+type Inquiries interface {
+	ListByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.Inquiry, error)
+	Get(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID) (inquiry.Inquiry, error)
+}
+
+func New(platform PlatformRecords, inquiries Inquiries) *Service {
+	return &Service{platform: platform, inquiries: inquiries}
+}
+
+func (s *Service) RegisterRoutes(r *router.Group) {
+	r.HandleFunc("GET /managers", s.handleListManagers)
+	r.HandleFunc("GET /inquiries", s.handleListInquiries)
+	r.HandleFunc("GET /inquiries/{id}", s.handleGetInquiry)
+}

@@ -241,6 +241,43 @@ func TestExternalPlatformStub(t *testing.T) {
 	}
 }
 
+func TestListManagers(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+
+	// The database also holds the seeded managers.
+	got, err := svc.ExternalPlatformStub.ListManagers(t.Context())
+	if err != nil {
+		t.Fatalf("ListManagers: %v", err)
+	}
+	if want := (Manager{ID: manager, Name: "test manager"}); !slices.Contains(got, want) {
+		t.Errorf("ListManagers = %v, want it to contain %v", got, want)
+	}
+}
+
+func TestListTenantsByManager(t *testing.T) {
+	svc, db := setup(t)
+	m1, m2, withoutTenants := db.addManager(), db.addManager(), db.addManager()
+	tenantA, tenantB := db.addTenant(m1), db.addTenant(m2)
+
+	for name, tt := range map[string]struct {
+		manager uuid.UUID
+		want    []Tenant
+	}{
+		"M1":              {m1, []Tenant{{ID: tenantA, Name: "test tenant"}}},
+		"M2":              {m2, []Tenant{{ID: tenantB, Name: "test tenant"}}},
+		"without tenants": {withoutTenants, nil},
+	} {
+		got, err := svc.ExternalPlatformStub.ListTenantsByManager(t.Context(), tt.manager)
+		if err != nil {
+			t.Fatalf("%s: ListTenantsByManager: %v", name, err)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: ListTenantsByManager = %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
 func TestNewRejectsEmptyURL(t *testing.T) {
 	if _, err := New(t.Context(), Config{}); err == nil {
 		t.Error("New succeeded, want an error")

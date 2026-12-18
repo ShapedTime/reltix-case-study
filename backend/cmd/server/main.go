@@ -10,6 +10,7 @@ import (
 	"github.com/ShapedTime/reltix-case-study/backend/internal/agent"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/config"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/gateway"
+	"github.com/ShapedTime/reltix-case-study/backend/internal/inbox"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/llm"
 	"github.com/ShapedTime/reltix-case-study/backend/internal/orchestrator"
@@ -46,9 +47,11 @@ func main() {
 	orchestratorSvc := orchestrator.New()
 
 	gw := gateway.New(cfg.Gateway, inquirySvc.ExternalPlatformStub, orchestratorSvc)
+	inboxSvc := inbox.New(inquirySvc.ExternalPlatformStub, inquirySvc)
 
 	mux := http.NewServeMux()
 	gw.RegisterRoutes(router.NewGroup(mux, "/gateway"))
+	inboxSvc.RegisterRoutes(router.NewGroup(mux, "/inbox"))
 
 	srv := &http.Server{
 		Addr:              cfg.HTTP.Addr,

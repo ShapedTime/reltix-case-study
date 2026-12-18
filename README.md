@@ -2,7 +2,7 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inquiry service can store and read inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet. The rest of the agent flow, Telegram polling and the web inbox are not built yet.
+**Status:** in progress. The server accepts development messages, resolves the sender to a tenant in the platform stub and gives unknown senders a generic reply. The orchestrator does nothing with the message yet. The inbox API lists managers and shows a manager their tenants' inquiries, read-only. The inquiry service can store inquiries, and the inquiry summary agent can summarize one, but nothing calls either yet, so the inbox stays empty. The rest of the agent flow, Telegram polling and the inbox frontend are not built yet.
 
 ## Setup
 
@@ -11,7 +11,7 @@ Requires Go 1.27+ and Docker.
 ```sh
 cp .env.example .env      # from the repo root; set RELTIX_LLM__API_KEY in it
 direnv allow              # or, in each terminal: set -a; source .env; set +a
-docker compose up -d      # Postgres, migrations, pgAdmin
+docker compose up -d      # Postgres, migrations with demo data, pgAdmin
 cd backend
 go run ./cmd/server       # http://127.0.0.1:8080
 ```
@@ -21,6 +21,14 @@ Send a message as a tenant, without Telegram (only available when `env` is `dev`
 ```sh
 curl -i http://127.0.0.1:8080/gateway/inbound \
   -d '{"telegram_user_id": 1001, "text": "kitchen tap is leaking"}'
+```
+
+Read the inbox as a manager. The other seeded manager's id ends in 2:
+
+```sh
+curl http://127.0.0.1:8080/inbox/managers
+curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries
+curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries/<id>
 ```
 
 pgAdmin runs on http://localhost:5050. Its login is in `compose.yml`; the database credentials are in `.env`.
@@ -52,7 +60,9 @@ The inquiry tests need the Postgres container and the variables from `.env`; wit
 
 ## Simulated integrations
 
-The existing platform (tenant records, maintenance cases, manager-to-tenant mapping) is stubbed in the `platform` schema in Postgres.
+The existing platform (tenant records, maintenance cases, manager-to-tenant mapping) is stubbed in the `platform` schema in Postgres. Migration 000005 seeds it with two managers and three tenants, with Telegram ids 1001 to 1003.
+
+Manager login is simulated: the inbox trusts the `X-Manager-ID` header, so a caller can claim to be any manager. A real login with JWTs should replace it.
 
 ## Docs
 

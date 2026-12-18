@@ -3,6 +3,7 @@ package inquiry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -39,4 +40,32 @@ func (s *ExternalPlatformStub) GetTenantIDByExternalID(ctx context.Context, exte
 		return uuid.Nil(), err
 	}
 	return tenantID, nil
+}
+
+// ListManagers returns all managers, by name.
+func (s *ExternalPlatformStub) ListManagers(ctx context.Context) ([]Manager, error) {
+	rows, _ := s.pool.Query(ctx, `
+		SELECT id, name
+		FROM platform.managers
+		ORDER BY name, id`)
+	managers, err := pgx.CollectRows(rows, pgx.RowToStructByName[Manager])
+	if err != nil {
+		return nil, fmt.Errorf("list managers: %w", err)
+	}
+	return managers, nil
+}
+
+// ListTenantsByManager returns the tenants in the manager's portfolio, by name.
+func (s *ExternalPlatformStub) ListTenantsByManager(ctx context.Context, managerID uuid.UUID) ([]Tenant, error) {
+	rows, _ := s.pool.Query(ctx, `
+		SELECT id, name
+		FROM platform.tenants
+		WHERE id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
+		ORDER BY name, id`,
+		managerID)
+	tenants, err := pgx.CollectRows(rows, pgx.RowToStructByName[Tenant])
+	if err != nil {
+		return nil, fmt.Errorf("list tenants: %w", err)
+	}
+	return tenants, nil
 }

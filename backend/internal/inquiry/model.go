@@ -48,3 +48,15 @@ type Message struct {
 	Body      string    `db:"body"`
 	CreatedAt time.Time `db:"created_at"`
 }
+
+// Manager is a property manager in the existing platform.
+type Manager struct {
+	ID   uuid.UUID `db:"id"`
+	Name string    `db:"name"`
+}
+
+// Tenant is a tenant in the existing platform.
+type Tenant struct {
+	ID   uuid.UUID `db:"id"`
+	Name string    `db:"name"`
+}
