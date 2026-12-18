@@ -69,3 +69,36 @@ func (s *ExternalPlatformStub) ListTenantsByManager(ctx context.Context, manager
 	}
 	return tenants, nil
 }
+
+// CreateMaintenanceCase opens a maintenance case for the tenant.
+func (s *ExternalPlatformStub) CreateMaintenanceCase(ctx context.Context, tenantID uuid.UUID, description string) (MaintenanceCase, error) {
+	rows, _ := s.pool.Query(ctx, `
+		INSERT INTO platform.maintenance_cases (tenant_id, description)
+		VALUES ($1, $2)
+		RETURNING id, description, status, scheduled_for`,
+		tenantID, description)
+	mc, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[MaintenanceCase])
+	if err != nil {
+		return MaintenanceCase{}, fmt.Errorf("insert platform case: %w", err)
+	}
+	return mc, nil
+}
+
+// GetMaintenanceCase returns the tenant's case. It returns
+// errs.ErrMaintenanceCaseNotFound if it doesn't exist or is not the tenant's.
+func (s *ExternalPlatformStub) GetMaintenanceCase(ctx context.Context, tenantID, caseID uuid.UUID) (MaintenanceCase, error) {
+	rows, _ := s.pool.Query(ctx, `
+		SELECT id, description, status, scheduled_for
+		FROM platform.maintenance_cases
+		WHERE id = $1
+		  AND tenant_id = $2`,
+		caseID, tenantID)
+	mc, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[MaintenanceCase])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MaintenanceCase{}, errs.ErrMaintenanceCaseNotFound
+	}
+	if err != nil {
+		return MaintenanceCase{}, fmt.Errorf("select platform case: %w", err)
+	}
+	return mc, nil
+}

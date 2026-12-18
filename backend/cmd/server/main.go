@@ -42,9 +42,8 @@ func main() {
 		slog.Error("start agent service", "err", err)
 		os.Exit(1)
 	}
-	_ = agentSvc // TODO: pass to orchestrator.New once it runs the flow
 
-	orchestratorSvc := orchestrator.New()
+	orchestratorSvc := orchestrator.New(agentSvc, inquirySvc)
 
 	gw := gateway.New(cfg.Gateway, inquirySvc.ExternalPlatformStub, orchestratorSvc)
 	inboxSvc := inbox.New(cfg.Inbox, inquirySvc.ExternalPlatformStub, inquirySvc)

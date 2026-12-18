@@ -21,6 +21,16 @@ const (
 	StatusResolved        Status = "resolved"
 )
 
+// EscalationReason is why an inquiry needs a manager.
+type EscalationReason string
+
+const (
+	ReasonBotAsked       EscalationReason = "bot_asked"
+	ReasonTenantAsked    EscalationReason = "tenant_asked"
+	ReasonEmergency      EscalationReason = "emergency"
+	ReasonLLMUnavailable EscalationReason = "llm_unavailable"
+)
+
 type Author string
 
 const (
@@ -46,6 +56,22 @@ type Message struct {
 	Author    Author    `db:"author"`
 	Body      string    `db:"body"`
 	CreatedAt time.Time `db:"created_at"`
+}
+
+type CaseStatus string
+
+const (
+	CaseOpen      CaseStatus = "open" // no visit scheduled yet
+	CaseScheduled CaseStatus = "scheduled"
+)
+
+// MaintenanceCase is a repair case in the existing platform. An inquiry has at
+// most one.
+type MaintenanceCase struct {
+	ID           uuid.UUID  `db:"id"`
+	Description  string     `db:"description"`
+	Status       CaseStatus `db:"status"`
+	ScheduledFor *time.Time `db:"scheduled_for"` // a date; nil until a visit is scheduled
 }
 
 // Manager is a property manager in the existing platform.

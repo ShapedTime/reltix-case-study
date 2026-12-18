@@ -10,3 +10,10 @@ var ErrTenantNotFound = errors.New("tenant not found")
 // ErrInquiryNotFound means the inquiry doesn't exist or is outside the caller's
 // scope. Callers can't tell which, so it doesn't reveal other tenants' inquiries.
 var ErrInquiryNotFound = errors.New("inquiry not found")
+
+// ErrMaintenanceCaseNotFound means the inquiry has no maintenance case, or that
+// the inquiry or the case is not the tenant's.
+var ErrMaintenanceCaseNotFound = errors.New("maintenance case not found")
+
+// ErrMaintenanceCaseExists means the inquiry already has its one maintenance case.
+var ErrMaintenanceCaseExists = errors.New("the inquiry already has a maintenance case")

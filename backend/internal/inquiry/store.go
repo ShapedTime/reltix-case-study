@@ -147,6 +147,69 @@ func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID,
 	return collectWithMessages(rows)
 }
 
+// escalateInquiry sets the inquiry's status to needs_manager. It returns
+// errs.ErrInquiryNotFound if the inquiry is not the tenant's.
+func (db store) escalateInquiry(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
+	tag, err := db.tx.Exec(ctx, `
+		UPDATE inquiry.inquiries
+		SET status = 'needs_manager', escalation_reason = $3, updated_at = now()
+		WHERE id = $1
+		  AND tenant_id = $2`,
+		inquiryID, tenantID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errs.ErrInquiryNotFound
+	}
+	return nil
+}
+
+// lockInquiry locks the inquiry until the transaction ends and reports whether
+// it has a maintenance case. It returns errs.ErrInquiryNotFound if the inquiry
+// is not the tenant's.
+func (db store) lockInquiry(ctx context.Context, tenantID, inquiryID uuid.UUID) (hasCase bool, err error) {
+	err = db.tx.QueryRow(ctx, `
+		SELECT maintenance_case_id IS NOT NULL
+		FROM inquiry.inquiries
+		WHERE id = $1
+		  AND tenant_id = $2
+		FOR UPDATE`,
+		inquiryID, tenantID).Scan(&hasCase)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errs.ErrInquiryNotFound
+	}
+	return hasCase, err
+}
+
+func (db store) linkMaintenanceCase(ctx context.Context, tenantID, inquiryID, caseID uuid.UUID) error {
+	_, err := db.tx.Exec(ctx, `
+		UPDATE inquiry.inquiries
+		SET maintenance_case_id = $3, updated_at = now()
+		WHERE id = $1
+		  AND tenant_id = $2`,
+		inquiryID, tenantID, caseID)
+	return err
+}
+
+// selectMaintenanceCaseID returns the id of the inquiry's case in the platform.
+// It returns errs.ErrMaintenanceCaseNotFound if the inquiry has none or is not
+// the tenant's.
+func (db store) selectMaintenanceCaseID(ctx context.Context, tenantID, inquiryID uuid.UUID) (uuid.UUID, error) {
+	var caseID uuid.UUID
+	err := db.tx.QueryRow(ctx, `
+		SELECT maintenance_case_id
+		FROM inquiry.inquiries
+		WHERE id = $1
+		  AND tenant_id = $2
+		  AND maintenance_case_id IS NOT NULL`,
+		inquiryID, tenantID).Scan(&caseID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil(), errs.ErrMaintenanceCaseNotFound
+	}
+	return caseID, err
+}
+
 // collectWithMessages reads rows of inquiries joined with their messages, one
 // row per message, into inquiries that each hold their messages. The query
 // selects the inquiry columns and the message columns as message_id,

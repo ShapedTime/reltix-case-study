@@ -9,6 +9,8 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ShapedTime/reltix-case-study/backend/internal/errs"
 )
 
 type Config struct {
@@ -36,8 +38,14 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 
-	externalPlatformStub := ExternalPlatformStub{pool: pool}
-	return &Service{pool: pool, ExternalPlatformStub: &externalPlatformStub}, nil
+	// The stub gets its own connections. CreateMaintenanceCase calls it while
+	// holding one of ours, so with a shared pool concurrent calls could deadlock.
+	platformPool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("open platform stub database: %w", err)
+	}
+	return &Service{pool: pool, ExternalPlatformStub: NewExternalPlatformStub(platformPool)}, nil
 }
 
 func checkRowSecurity(ctx context.Context, pool *pgxpool.Pool) error {
@@ -133,6 +141,64 @@ func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit in
 		return nil, fmt.Errorf("list inquiries: %w", err)
 	}
 	return inqs, nil
+}
+
+// Escalate marks the tenant's inquiry as needing a manager.
+func (s *Service) Escalate(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
+	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
+		return db.escalateInquiry(ctx, tenantID, inquiryID, reason)
+	})
+	if err != nil {
+		return fmt.Errorf("escalate inquiry: %w", err)
+	}
+	return nil
+}
+
+// CreateMaintenanceCase opens a maintenance case in the platform for the tenant's
+// inquiry. It returns errs.ErrMaintenanceCaseExists if the inquiry already has one.
+func (s *Service) CreateMaintenanceCase(ctx context.Context, tenantID, inquiryID uuid.UUID, description string) (MaintenanceCase, error) {
+	var mc MaintenanceCase
+	// The inquiry stays locked during the platform call, so that two messages
+	// handled at once can't open two cases. The platform is a separate system: if
+	// linking fails, the case it opened stays there without an inquiry.
+	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
+		hasCase, err := db.lockInquiry(ctx, tenantID, inquiryID)
+		if err != nil {
+			return err
+		}
+		if hasCase {
+			return errs.ErrMaintenanceCaseExists
+		}
+		mc, err = s.ExternalPlatformStub.CreateMaintenanceCase(ctx, tenantID, description)
+		if err != nil {
+			return err
+		}
+		return db.linkMaintenanceCase(ctx, tenantID, inquiryID, mc.ID)
+	})
+	if err != nil {
+		return MaintenanceCase{}, fmt.Errorf("create maintenance case: %w", err)
+	}
+	return mc, nil
+}
+
+// GetMaintenanceCase returns the case of the tenant's inquiry as it is now in
+// the platform. It returns errs.ErrMaintenanceCaseNotFound if there is none.
+func (s *Service) GetMaintenanceCase(ctx context.Context, tenantID, inquiryID uuid.UUID) (MaintenanceCase, error) {
+	var caseID uuid.UUID
+	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
+		var err error
+		caseID, err = db.selectMaintenanceCaseID(ctx, tenantID, inquiryID)
+		return err
+	})
+	if err != nil {
+		return MaintenanceCase{}, fmt.Errorf("get maintenance case: %w", err)
+	}
+
+	mc, err := s.ExternalPlatformStub.GetMaintenanceCase(ctx, tenantID, caseID)
+	if err != nil {
+		return MaintenanceCase{}, fmt.Errorf("get maintenance case: %w", err)
+	}
+	return mc, nil
 }
 
 // direction returns "in" for the tenant's messages and "out" for everyone else's.

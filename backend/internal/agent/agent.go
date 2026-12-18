@@ -91,6 +91,17 @@ func (s *Service) CategorizeMessage(ctx context.Context, text string) (inquiry.C
 	return s.categorizer.CategorizeMessage(ctx, text)
 }
 
-func (s *Service) ProcessInquiry(inquiry inquiry.Inquiry, text string) (response, toolCall string, err error) {
-	return "", "", nil // TODO: main agent
+// TODO: main agent. ProcessInquiry starts a conversation with llm.Client's
+// Converse and ContinueInquiry goes on with its Continue.
+var errNoMainAgent = errors.New("the main agent is not built yet")
+
+// ProcessInquiry answers the tenant's message. The turn can call the tools.
+func (s *Service) ProcessInquiry(ctx context.Context, inq inquiry.Inquiry, text string, tools []llm.Tool) (llm.Turn, error) {
+	return llm.Turn{}, errNoMainAgent
+}
+
+// ContinueInquiry hands the main agent the results of all the turn's tool calls
+// and returns its next turn.
+func (s *Service) ContinueInquiry(ctx context.Context, turn llm.Turn, results []llm.ToolResult) (llm.Turn, error) {
+	return llm.Turn{}, errNoMainAgent
 }

@@ -8,7 +8,9 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -241,6 +243,146 @@ func TestExternalPlatformStub(t *testing.T) {
 	}
 }
 
+func TestMaintenanceCase(t *testing.T) {
+	svc, db := setup(t)
+	tenant := db.addTenant(db.addManager())
+	inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if _, err := svc.GetMaintenanceCase(t.Context(), tenant, inq.ID); !errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
+		t.Errorf("without a case: err = %v, want errs.ErrMaintenanceCaseNotFound", err)
+	}
+
+	created, err := svc.CreateMaintenanceCase(t.Context(), tenant, inq.ID, "Kitchen tap leaks")
+	if err != nil {
+		t.Fatalf("CreateMaintenanceCase: %v", err)
+	}
+	if created.Description != "Kitchen tap leaks" || created.Status != CaseOpen || created.ScheduledFor != nil {
+		t.Errorf("unexpected case: %+v", created)
+	}
+
+	if _, err := svc.CreateMaintenanceCase(t.Context(), tenant, inq.ID, "Again"); !errors.Is(err, errs.ErrMaintenanceCaseExists) {
+		t.Errorf("second case: err = %v, want errs.ErrMaintenanceCaseExists", err)
+	}
+
+	// The status is the platform's, so a change there shows without touching the inquiry.
+	db.exec(`UPDATE platform.maintenance_cases SET status = 'scheduled', scheduled_for = '2030-05-17' WHERE id = $1`, created.ID)
+	got, err := svc.GetMaintenanceCase(t.Context(), tenant, inq.ID)
+	if err != nil {
+		t.Fatalf("GetMaintenanceCase: %v", err)
+	}
+	if got.ID != created.ID || got.Description != "Kitchen tap leaks" || got.Status != CaseScheduled {
+		t.Errorf("unexpected case: %+v", got)
+	}
+	if got.ScheduledFor == nil || got.ScheduledFor.Format(time.DateOnly) != "2030-05-17" {
+		t.Errorf("ScheduledFor = %v, want 2030-05-17", got.ScheduledFor)
+	}
+}
+
+// Messages handled at once must not open two cases. There are as many as the pool
+// has connections, so they would deadlock if the platform stub used the same pool.
+func TestCreateMaintenanceCaseConcurrently(t *testing.T) {
+	svc, db := setup(t)
+	tenant := db.addTenant(db.addManager())
+	inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	results := make([]error, svc.pool.Config().MaxConns)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() { _, results[i] = svc.CreateMaintenanceCase(ctx, tenant, inq.ID, "Kitchen tap leaks") })
+	}
+	wg.Wait()
+
+	var opened int
+	for _, err := range results {
+		switch {
+		case err == nil:
+			opened++
+		case !errors.Is(err, errs.ErrMaintenanceCaseExists):
+			t.Errorf("err = %v, want errs.ErrMaintenanceCaseExists", err)
+		}
+	}
+	if opened != 1 {
+		t.Errorf("opened %d cases, want 1", opened)
+	}
+}
+
+func TestEscalate(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	tenant := db.addTenant(manager)
+	var ids []uuid.UUID
+	for range 2 {
+		inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		ids = append(ids, inq.ID)
+	}
+
+	// The older one, which would otherwise be last.
+	if err := svc.Escalate(t.Context(), tenant, ids[0], ReasonEmergency); err != nil {
+		t.Fatalf("Escalate: %v", err)
+	}
+
+	inqs, err := svc.ListByManager(t.Context(), manager)
+	if err != nil {
+		t.Fatalf("ListByManager: %v", err)
+	}
+	if len(inqs) != 2 || inqs[0].ID != ids[0] || inqs[0].Status != StatusNeedsManager {
+		t.Errorf("inbox = %+v, want the escalated inquiry %s first", inqs, ids[0])
+	}
+	var reason EscalationReason
+	if err := db.admin.QueryRow(t.Context(), `SELECT escalation_reason FROM inquiry.inquiries WHERE id = $1`, ids[0]).Scan(&reason); err != nil {
+		t.Fatalf("read escalation reason: %v", err)
+	}
+	if reason != ReasonEmergency {
+		t.Errorf("escalation reason = %q, want %q", reason, ReasonEmergency)
+	}
+}
+
+func TestToolWritesOfAnotherTenantAreNotFound(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	tenantA, tenantB := db.addTenant(manager), db.addTenant(manager)
+	inq, err := svc.Create(t.Context(), tenantA, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if _, err := svc.CreateMaintenanceCase(t.Context(), tenantB, inq.ID, "Not B's"); !errors.Is(err, errs.ErrInquiryNotFound) {
+		t.Errorf("CreateMaintenanceCase: err = %v, want errs.ErrInquiryNotFound", err)
+	}
+	if err := svc.Escalate(t.Context(), tenantB, inq.ID, ReasonBotAsked); !errors.Is(err, errs.ErrInquiryNotFound) {
+		t.Errorf("Escalate: err = %v, want errs.ErrInquiryNotFound", err)
+	}
+
+	mc, err := svc.CreateMaintenanceCase(t.Context(), tenantA, inq.ID, "Kitchen tap leaks")
+	if err != nil {
+		t.Fatalf("CreateMaintenanceCase as tenant A: %v", err)
+	}
+	if _, err := svc.GetMaintenanceCase(t.Context(), tenantB, inq.ID); !errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
+		t.Errorf("GetMaintenanceCase: err = %v, want errs.ErrMaintenanceCaseNotFound", err)
+	}
+	if _, err := svc.ExternalPlatformStub.GetMaintenanceCase(t.Context(), tenantB, mc.ID); !errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
+		t.Errorf("GetMaintenanceCase from the platform: err = %v, want errs.ErrMaintenanceCaseNotFound", err)
+	}
+	got, err := svc.Get(t.Context(), AsTenant(tenantA), inq.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Status != StatusBotHandling {
+		t.Errorf("status = %q, want it unchanged by tenant B", got.Status)
+	}
+}
+
 func TestListManagers(t *testing.T) {
 	svc, db := setup(t)
 	manager := db.addManager()
@@ -326,6 +468,7 @@ func setup(t *testing.T) (*Service, *testDB) {
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(svc.pool.Close)
+	t.Cleanup(svc.ExternalPlatformStub.pool.Close)
 
 	admin, err := pgx.Connect(t.Context(), adminURL)
 	if err != nil {
@@ -371,6 +514,7 @@ func (db *testDB) addTenantWithTelegramID(manager uuid.UUID, telegramID int64) u
 	db.t.Cleanup(func() {
 		db.exec(`DELETE FROM inquiry.inquiry_messages WHERE tenant_id = $1`, id)
 		db.exec(`DELETE FROM inquiry.inquiries WHERE tenant_id = $1`, id)
+		db.exec(`DELETE FROM platform.maintenance_cases WHERE tenant_id = $1`, id)
 		db.exec(`DELETE FROM platform.manager_tenants WHERE tenant_id = $1`, id)
 		db.exec(`DELETE FROM platform.tenants WHERE id = $1`, id)
 	})
