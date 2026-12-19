@@ -1,4 +1,4 @@
-{{.Repair}}: something in the tenant's home or the building is broken, damaged, leaking or not working. It applies even if the tenant doesn't ask for a repair, gives few details or describes an emergency. Examples:
+{{.Repair}}: something in the tenant's home or the building is broken, damaged, leaking or not working. It applies even if the tenant doesn't ask for a repair or gives few details. Examples:
 - "kitchen tap is leaking"
 - "The radiator in my bedroom stays cold even when I turn it all the way up."
 - "The lift is stuck again."

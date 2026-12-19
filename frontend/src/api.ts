@@ -12,8 +12,10 @@ export type Inquiry = {
   reference: string
   tenant_id: string
   tenant_name: string
-  category: 'repair' | 'general_info' | '' // empty when not categorized
+  category: 'repair' | 'general_info' | 'emergency' | '' // empty when not categorized
   status: 'bot_handling' | 'needs_manager' | 'waiting_on_tenant' | 'resolved'
+  // empty if never escalated; kept after the manager has answered
+  escalation_reason: 'bot_asked' | 'tenant_asked' | 'emergency' | 'llm_unavailable' | 'reply_unavailable' | ''
   created_at: string
   last_message_at: string
 }
@@ -47,7 +49,7 @@ export function listManagers(): Promise<Manager[]> {
 }
 
 // listInquiries returns the inquiries of the manager's tenants: those that need
-// the manager first, then by latest message.
+// the manager first, emergencies before others, then by latest message.
 export function listInquiries(managerID: string): Promise<Inquiry[]> {
   return request('/inquiries', { headers: { 'X-Manager-ID': managerID } })
 }

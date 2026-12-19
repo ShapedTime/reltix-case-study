@@ -10,6 +10,7 @@ type Category string
 const (
 	CategoryRepair      Category = "repair"
 	CategoryGeneralInfo Category = "general_info"
+	CategoryEmergency   Category = "emergency" // only for new inquiries, which are then escalated from the start
 )
 
 type Status string
@@ -42,15 +43,21 @@ const (
 )
 
 type Inquiry struct {
-	ID            uuid.UUID `db:"id"`
-	Reference     string    `db:"reference"` // human-friendly, sent to the tenant
-	TenantID      uuid.UUID `db:"tenant_id"`
-	Category      Category  `db:"category"` // empty when no category fits or the LLM failed
-	Status        Status    `db:"status"`
-	Escalated     bool      `db:"escalated"` // was ever handed to the manager, who then answers instead of the bot
-	CreatedAt     time.Time `db:"created_at"`
-	LastMessageAt time.Time `db:"last_message_at"`
-	Messages      []Message `db:"-"` // oldest first; not loaded by ListByManager
+	ID               uuid.UUID        `db:"id"`
+	Reference        string           `db:"reference"` // human-friendly, sent to the tenant
+	TenantID         uuid.UUID        `db:"tenant_id"`
+	Category         Category         `db:"category"` // empty when no category fits or the LLM failed
+	Status           Status           `db:"status"`
+	EscalationReason EscalationReason `db:"escalation_reason"` // empty if never escalated
+	CreatedAt        time.Time        `db:"created_at"`
+	LastMessageAt    time.Time        `db:"last_message_at"`
+	Messages         []Message        `db:"-"` // oldest first; not loaded by ListByManager
+}
+
+// Escalated reports whether the inquiry was ever handed to the manager, who then
+// answers instead of the bot.
+func (i Inquiry) Escalated() bool {
+	return i.EscalationReason != ""
 }
 
 type Message struct {

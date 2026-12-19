@@ -5,6 +5,7 @@ import type { Inquiry, MaintenanceCase } from './api'
 export const categoryLabels: Record<Inquiry['category'], string> = {
   repair: 'Repair',
   general_info: 'General info',
+  emergency: 'Emergency',
   '': 'Not categorized',
 }
 
@@ -13,6 +14,16 @@ export const statusLabels: Record<Inquiry['status'], string> = {
   needs_manager: 'Needs manager',
   waiting_on_tenant: 'Waiting on tenant',
   resolved: 'Resolved',
+}
+
+// Why the inquiry went to the manager.
+export const escalationReasonLabels: Record<Inquiry['escalation_reason'], string> = {
+  emergency: 'Emergency',
+  tenant_asked: 'Tenant asked for a person',
+  bot_asked: "Bot couldn't help",
+  llm_unavailable: 'Bot was unavailable',
+  reply_unavailable: "Bot's reply wasn't sent",
+  '': '–',
 }
 
 export const caseStatusLabels: Record<MaintenanceCase['status'], string> = {

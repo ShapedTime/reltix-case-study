@@ -10,11 +10,17 @@ import {
   type Manager,
   type Message,
 } from './api'
-import { caseStatusLabels, categoryLabels, formatDate, formatTime, statusLabels } from './inquiry-format'
+import {
+  caseStatusLabels,
+  categoryLabels,
+  escalationReasonLabels,
+  formatDate,
+  formatTime,
+  statusLabels,
+} from './inquiry-format'
 import { MaintenanceCaseModal } from './maintenance-case-modal'
+import { startPolling } from './poll'
 import { loadManager } from './selected-manager'
-
-const pollInterval = 5000 // milliseconds
 
 // Telegram rejects longer messages.
 const maxReplyLength = 4096
@@ -34,36 +40,28 @@ function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: stri
   // again doesn't change the form while they use it.
   const [openCase, setOpenCase] = useState<MaintenanceCase>()
 
-  // Loads the inquiry now and then every pollInterval. A change starts this over,
-  // so that the new message and status show right away.
-  useEffect(() => {
-    let stopped = false
-    let timer: number | undefined
-
-    async function poll() {
-      try {
-        const latest = await getInquiry(manager.id, inquiryID)
-        if (stopped) return
-        setInquiry(latest)
-        setError('')
-      } catch (err) {
-        if (stopped) return
-        if (err instanceof NotFoundError) {
-          setInquiry(undefined)
-          setError('Inquiry not found.')
-          return
-        }
-        setError('Could not load the inquiry. Trying again…')
-      }
-      timer = setTimeout(poll, pollInterval)
-    }
-
-    poll()
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [manager.id, inquiryID, changes])
+  // Keeps the inquiry up to date. A change starts this over, so that the new
+  // message and status show right away.
+  useEffect(
+    () =>
+      startPolling(
+        () => getInquiry(manager.id, inquiryID),
+        (latest) => {
+          setInquiry(latest)
+          setError('')
+        },
+        (err) => {
+          if (err instanceof NotFoundError) {
+            setInquiry(undefined)
+            setError('Inquiry not found.')
+            return false
+          }
+          setError('Could not load the inquiry. Trying again…')
+          return true
+        },
+      ),
+    [manager.id, inquiryID, changes],
+  )
 
   return (
     <main className="mx-auto flex h-dvh max-w-3xl flex-col gap-4 px-4 py-6">
@@ -80,6 +78,11 @@ function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: stri
             <p className="text-gray-500">
               {inquiry.reference} · {categoryLabels[inquiry.category]} · {statusLabels[inquiry.status]}
             </p>
+            {inquiry.escalation_reason && (
+              <p className={inquiry.escalation_reason === 'emergency' ? 'font-semibold text-red-700' : 'text-gray-500'}>
+                Sent to you because: {escalationReasonLabels[inquiry.escalation_reason]}
+              </p>
+            )}
             {inquiry.maintenance_case && (
               <CaseButton maintenanceCase={inquiry.maintenance_case} onOpen={setOpenCase} />
             )}

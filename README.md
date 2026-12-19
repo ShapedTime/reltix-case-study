@@ -4,7 +4,9 @@ A tenant reports a repair to a Telegram bot and asks for its status; a property 
 
 **Status:** the repair flow works end to end. The server receives a tenant's message from a Telegram bot or the development endpoint, matches it to one of the tenant's 5 latest inquiries or opens a new one, and answers it. The bot asks for missing details, opens a maintenance case, tells the tenant its status, answers general questions about the building, and hands everything else to the property manager. If the LLM fails, the tenant gets a holding reply and the manager gets the inquiry. Unknown senders get a generic reply.
 
-In the web inbox, a manager picks who they are, sees their tenants' inquiries, with those that need them on top, and replies. They also see the maintenance cases, schedule a visit, and mark a case as cancelled or done. The tenant gets a message about each of these, except for a visit in the past.
+In an emergency, the tenant gets fixed safety advice and the manager gets the inquiry. Messages with clear keywords, such as "smell gas", are handled at once, without the LLM. The categorizer catches others that start a new inquiry, and in an existing one the bot alerts the manager and answers by itself. The keywords are in `backend/internal/orchestrator/emergency.go`.
+
+In the web inbox, a manager picks who they are, sees their tenants' inquiries and why each was sent to them, and replies. Emergencies that need them are on top, then the others that need them. The inbox updates by itself. They also see the maintenance cases, schedule a visit, and mark a case as cancelled or done. The tenant gets a message about each of these, except for a visit in the past.
 
 Messages wait in memory while they are handled, so those in progress are lost if the server stops.
 
@@ -53,6 +55,13 @@ curl -i http://127.0.0.1:8080/gateway/inbound \
 The answer takes a few seconds. It shows up in the inbox (Anna Schmidt is a tenant of Mia Keller) and, without a Telegram bot token, in the server's log. With a token, sending it fails for tenants that aren't linked to a Telegram account (see below), so the manager gets the inquiry instead.
 
 Answer the bot's question the same way, for example with "since yesterday", and it opens a maintenance case. Schedule a visit in the inbox: click the case below the inquiries, or at the top of its inquiry. The tenant gets a message with the date. Then ask when someone is coming.
+
+Report an emergency. With a keyword, as here, the answer comes at once:
+
+```sh
+curl -i http://127.0.0.1:8080/gateway/inbound \
+  -d '{"telegram_user_id": 1001, "text": "I smell gas in the kitchen"}'
+```
 
 Read the inbox API as a manager. The other seeded manager's id ends in 2:
 

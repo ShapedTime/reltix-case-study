@@ -15,6 +15,7 @@ func TestCategorizeMessage(t *testing.T) {
 	}{
 		{"repair", "repair", inquiry.CategoryRepair},
 		{"general info", "general_info", inquiry.CategoryGeneralInfo},
+		{"emergency", "emergency", inquiry.CategoryEmergency},
 		{"no category fits", "none", ""},
 		{"category that does not exist", "status", ""},
 		{"category inside a sentence", "This is a repair.", ""},

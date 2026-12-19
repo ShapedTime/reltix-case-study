@@ -2,8 +2,16 @@ import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { listInquiries, listMaintenanceCases, type Inquiry, type MaintenanceCase, type Manager } from './api'
-import { caseStatusLabels, categoryLabels, formatDate, formatTime, statusLabels } from './inquiry-format'
+import {
+  caseStatusLabels,
+  categoryLabels,
+  escalationReasonLabels,
+  formatDate,
+  formatTime,
+  statusLabels,
+} from './inquiry-format'
 import { MaintenanceCaseModal } from './maintenance-case-modal'
+import { startPolling } from './poll'
 import { loadManager } from './selected-manager'
 
 function Inbox({ manager }: { manager: Manager }) {
@@ -13,20 +21,28 @@ function Inbox({ manager }: { manager: Manager }) {
   const [casesSaved, setCasesSaved] = useState(0)
   const [failed, setFailed] = useState(false)
 
-  // Saving a case loads everything again: the message to the tenant also changes
-  // the inquiry's latest message.
-  useEffect(() => {
-    Promise.all([listInquiries(manager.id), listMaintenanceCases(manager.id)])
-      .then(([latestInquiries, latestCases]) => {
-        setInquiries(latestInquiries)
-        setCases(latestCases)
-        setFailed(false)
-      })
-      .catch(() => setFailed(true))
-  }, [manager.id, casesSaved])
+  // Keeps the inbox up to date, so that new emergencies show up by themselves.
+  // Saving a case starts this over, to load everything right away: the message to
+  // the tenant also changes the inquiry's latest message.
+  useEffect(
+    () =>
+      startPolling(
+        () => Promise.all([listInquiries(manager.id), listMaintenanceCases(manager.id)]),
+        ([latestInquiries, latestCases]) => {
+          setInquiries(latestInquiries)
+          setCases(latestCases)
+          setFailed(false)
+        },
+        () => {
+          setFailed(true)
+          return true
+        },
+      ),
+    [manager.id, casesSaved],
+  )
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-10">
+    <main className="mx-auto max-w-6xl px-4 py-10">
       <header className="mb-6 flex items-baseline justify-between">
         <h1 className="text-2xl font-semibold">Inbox of {manager.name}</h1>
         <a className="text-blue-700 hover:underline" href="/">
@@ -34,7 +50,7 @@ function Inbox({ manager }: { manager: Manager }) {
         </a>
       </header>
 
-      {failed && <p className="text-red-700">Could not load the inbox.</p>}
+      {failed && <p className="mb-4 text-red-700">Could not load the inbox. Trying again…</p>}
       {!failed && !inquiries && <p className="text-gray-500">Loading…</p>}
       {inquiries?.length === 0 && <p className="text-gray-500">There are no inquiries.</p>}
       {inquiries && inquiries.length > 0 && <InquiryTable inquiries={inquiries} />}
@@ -68,12 +84,13 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
             <th className="px-4 py-3 font-medium">Reference</th>
             <th className="px-4 py-3 font-medium">Category</th>
             <th className="px-4 py-3 font-medium">Status</th>
+            <th className="px-4 py-3 font-medium">Reason</th>
             <th className="px-4 py-3 font-medium">Last message</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-gray-200">
           {inquiries.map((inquiry) => (
-            <tr key={inquiry.id} className={inquiry.status === 'needs_manager' ? 'bg-amber-50 font-medium' : ''}>
+            <tr key={inquiry.id} className={rowClass(inquiry)}>
               <td className="px-4 py-3">
                 <a className="text-blue-700 hover:underline" href={`/inquiry.html?id=${inquiry.id}`}>
                   {inquiry.tenant_name}
@@ -82,6 +99,7 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
               <td className="px-4 py-3">{inquiry.reference}</td>
               <td className="px-4 py-3">{categoryLabels[inquiry.category]}</td>
               <td className="px-4 py-3">{statusLabels[inquiry.status]}</td>
+              <td className="px-4 py-3">{escalationReasonLabels[inquiry.escalation_reason]}</td>
               <td className="px-4 py-3">{formatTime(inquiry.last_message_at)}</td>
             </tr>
           ))}
@@ -89,6 +107,13 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
       </table>
     </div>
   )
+}
+
+// rowClass highlights the inquiries that need the manager, and emergencies most.
+function rowClass(inquiry: Inquiry) {
+  if (inquiry.status !== 'needs_manager') return ''
+  if (inquiry.escalation_reason === 'emergency') return 'bg-red-100 font-semibold text-red-900'
+  return 'bg-amber-50 font-medium'
 }
 
 function CaseTable({ cases, onOpen }: { cases: MaintenanceCase[]; onOpen: (maintenanceCase: MaintenanceCase) => void }) {

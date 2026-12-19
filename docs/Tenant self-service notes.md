@@ -301,7 +301,7 @@ inquiries (
   id                   uuid pk,
   reference            text unique,   -- human-friendly, e.g. "R-24-0193", sent to the tenant
   tenant_id            uuid not null, -- existing tenant record
-  category             text,          -- 'repair' | 'general_info', null when neither fits
+  category             text,          -- 'repair' | 'general_info' | 'emergency', null when none fits
   status               text,          -- 'bot_handling' | 'needs_manager' | 'waiting_on_tenant' | 'resolved'
   first_handled_by     text,          -- 'bot' | 'manager'
   maintenance_case_id  uuid null,     -- link to existing maintenance case

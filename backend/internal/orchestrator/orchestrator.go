@@ -60,6 +60,7 @@ type Agent interface {
 
 type Inquiries interface {
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]inquiry.Inquiry, error)
+	// Create also escalates the inquiry if it is an emergency.
 	Create(ctx context.Context, tenantID uuid.UUID, category inquiry.Category, text string) (inquiry.Inquiry, error)
 	AppendMessage(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error)
 	// SendMessageToTenant saves the message and sends it. If sending fails, nothing
@@ -84,7 +85,19 @@ func New(agent Agent, inquiries Inquiries) *Service {
 // messages are handled in order: at the same time, two messages about one problem
 // could open two inquiries. The queue is in memory, so messages that are still in
 // it when the server stops are lost.
+//
+// A message with an emergency keyword skips the queue and the agents, because the
+// messages before it can take minutes.
 func (s *Service) IngestInboundMessage(tenantID uuid.UUID, text string) {
+	if isEmergency(text) {
+		go func() {
+			if err := s.handleEmergency(context.Background(), tenantID, text); err != nil {
+				slog.Error("handle emergency", "tenant_id", tenantID, "err", err)
+			}
+		}()
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -139,6 +152,10 @@ func (s *Service) handleMessage(ctx context.Context, tenantID uuid.UUID, text st
 	}
 
 	match, category, sortErr := s.sortMessage(agentCtx, text, recent)
+	if category == inquiry.CategoryEmergency {
+		return s.handleEmergency(ctx, tenantID, text)
+	}
+
 	var inq inquiry.Inquiry
 	if match != nil {
 		inq = *match
@@ -157,7 +174,7 @@ func (s *Service) handleMessage(ctx context.Context, tenantID uuid.UUID, text st
 	if sortErr != nil {
 		return s.handOver(ctx, inq, inquiry.ReasonLLMUnavailable, sortErr)
 	}
-	if inq.Escalated {
+	if inq.Escalated() {
 		return nil
 	}
 
@@ -198,7 +215,7 @@ func (s *Service) sortMessage(ctx context.Context, text string, recent []inquiry
 // its reason is kept. It returns the cause, with any error from handing over.
 func (s *Service) handOver(ctx context.Context, inq inquiry.Inquiry, reason inquiry.EscalationReason, cause error) error {
 	cause = fmt.Errorf("inquiry %s: %w", inq.Reference, cause)
-	if !inq.Escalated {
+	if !inq.Escalated() {
 		if err := s.inquiries.Escalate(ctx, inq.TenantID, inq.ID, reason); err != nil {
 			// No holding reply: it would promise an answer from a manager who doesn't know.
 			return errors.Join(cause, err)

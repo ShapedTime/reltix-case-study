@@ -146,7 +146,7 @@ func (e *ToolEngine) involveManager(ctx context.Context, inq *inquiry.Inquiry, c
 		return llm.ToolResult{}, false, fmt.Errorf("%s: %w", call.Name, err)
 	}
 	inq.Status = inquiry.StatusNeedsManager
-	inq.Escalated = true
+	inq.EscalationReason = args.Reason
 	return llm.ToolResult{CallID: call.ID, Content: "The property manager has been asked to take over."}, false, nil
 }
 

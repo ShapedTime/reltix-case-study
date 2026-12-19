@@ -22,14 +22,15 @@ type managerResponse struct {
 }
 
 type inquiryResponse struct {
-	ID            uuid.UUID        `json:"id"`
-	Reference     string           `json:"reference"`
-	TenantID      uuid.UUID        `json:"tenant_id"`
-	TenantName    string           `json:"tenant_name"`
-	Category      inquiry.Category `json:"category"` // empty when not categorized
-	Status        inquiry.Status   `json:"status"`
-	CreatedAt     time.Time        `json:"created_at"`
-	LastMessageAt time.Time        `json:"last_message_at"`
+	ID               uuid.UUID                `json:"id"`
+	Reference        string                   `json:"reference"`
+	TenantID         uuid.UUID                `json:"tenant_id"`
+	TenantName       string                   `json:"tenant_name"`
+	Category         inquiry.Category         `json:"category"` // empty when not categorized
+	Status           inquiry.Status           `json:"status"`
+	EscalationReason inquiry.EscalationReason `json:"escalation_reason"` // empty if never escalated
+	CreatedAt        time.Time                `json:"created_at"`
+	LastMessageAt    time.Time                `json:"last_message_at"`
 }
 
 type inquiryDetailResponse struct {
@@ -209,14 +210,15 @@ func (s *Service) tenantNames(ctx context.Context, managerID uuid.UUID) (map[uui
 
 func newInquiryResponse(inq inquiry.Inquiry, tenantName string) inquiryResponse {
 	return inquiryResponse{
-		ID:            inq.ID,
-		Reference:     inq.Reference,
-		TenantID:      inq.TenantID,
-		TenantName:    tenantName,
-		Category:      inq.Category,
-		Status:        inq.Status,
-		CreatedAt:     inq.CreatedAt,
-		LastMessageAt: inq.LastMessageAt,
+		ID:               inq.ID,
+		Reference:        inq.Reference,
+		TenantID:         inq.TenantID,
+		TenantName:       tenantName,
+		Category:         inq.Category,
+		Status:           inq.Status,
+		EscalationReason: inq.EscalationReason,
+		CreatedAt:        inq.CreatedAt,
+		LastMessageAt:    inq.LastMessageAt,
 	}
 }
 

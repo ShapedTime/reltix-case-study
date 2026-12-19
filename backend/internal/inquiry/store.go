@@ -22,7 +22,7 @@ func (db store) insertInquiry(ctx context.Context, tenantID uuid.UUID, category 
 		INSERT INTO inquiry.inquiries (tenant_id, category)
 		VALUES ($1, NULLIF($2, ''))
 		RETURNING id, reference, tenant_id, COALESCE(category, '') AS category,
-		          status, escalation_reason IS NOT NULL AS escalated,
+		          status, COALESCE(escalation_reason, '') AS escalation_reason,
 		          created_at, last_message_at`,
 		tenantID, category)
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry])
@@ -82,7 +82,7 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 	if scope.isManager() {
 		rows, _ = db.tx.Query(ctx, `
 			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-			       i.status, i.escalation_reason IS NOT NULL AS escalated,
+			       i.status, COALESCE(i.escalation_reason, '') AS escalation_reason,
 			       i.created_at, i.last_message_at,
 			       m.id         AS message_id,
 			       m.author     AS message_author,
@@ -97,7 +97,7 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 	} else {
 		rows, _ = db.tx.Query(ctx, `
 			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-			       i.status, i.escalation_reason IS NOT NULL AS escalated,
+			       i.status, COALESCE(i.escalation_reason, '') AS escalation_reason,
 			       i.created_at, i.last_message_at,
 			       m.id         AS message_id,
 			       m.author     AS message_author,
@@ -121,15 +121,19 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 }
 
 // selectInquiriesByManager returns the inquiries of the manager's tenants,
-// without messages: those that need the manager first, then by latest message.
+// without messages: those that need the manager first, emergencies before others,
+// then by latest message.
 func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
 	rows, _ := db.tx.Query(ctx, `
 		SELECT id, reference, tenant_id, COALESCE(category, '') AS category,
-		       status, escalation_reason IS NOT NULL AS escalated,
+		       status, COALESCE(escalation_reason, '') AS escalation_reason,
 		       created_at, last_message_at
 		FROM inquiry.inquiries
 		WHERE tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
-		ORDER BY (status = 'needs_manager') DESC, last_message_at DESC`,
+		ORDER BY (status = 'needs_manager') DESC,
+		         -- An emergency that the manager has answered is sorted like the rest.
+		         (status = 'needs_manager' AND escalation_reason IS NOT DISTINCT FROM 'emergency') DESC,
+		         last_message_at DESC`,
 		managerID)
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Inquiry])
 }
@@ -140,7 +144,7 @@ func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUI
 func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]Inquiry, error) {
 	rows, _ := db.tx.Query(ctx, `
 		SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-		       i.status, i.escalation_reason IS NOT NULL AS escalated,
+		       i.status, COALESCE(i.escalation_reason, '') AS escalation_reason,
 		       i.created_at, i.last_message_at,
 		       m.id         AS message_id,
 		       m.author     AS message_author,
@@ -160,12 +164,15 @@ func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID,
 	return collectWithMessages(rows)
 }
 
-// escalateInquiry sets the inquiry's status to needs_manager. It returns
-// errs.ErrInquiryNotFound if the inquiry is not the tenant's.
+// escalateInquiry sets the inquiry's status to needs_manager and its reason, but
+// an emergency stays one. It returns errs.ErrInquiryNotFound if the inquiry is
+// not the tenant's.
 func (db store) escalateInquiry(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
 	tag, err := db.tx.Exec(ctx, `
 		UPDATE inquiry.inquiries
-		SET status = 'needs_manager', escalation_reason = $3, updated_at = now()
+		SET status = 'needs_manager',
+		    escalation_reason = CASE WHEN escalation_reason = 'emergency' THEN 'emergency' ELSE $3 END,
+		    updated_at = now()
 		WHERE id = $1
 		  AND tenant_id = $2`,
 		inquiryID, tenantID, reason)

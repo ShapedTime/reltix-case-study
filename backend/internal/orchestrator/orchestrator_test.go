@@ -332,7 +332,7 @@ func TestHandleMessage(t *testing.T) {
 		{Author: inquiry.AuthorBot, Body: "Since when?"},
 	}
 	escalated := past
-	escalated.Escalated = true
+	escalated.EscalationReason = inquiry.ReasonTenantAsked
 	escalated.Status = inquiry.StatusWaitingOnTenant // the manager has answered
 	openCase := llm.Turn{Text: "A case is open.", ToolCalls: []llm.ToolCall{call(toolCreateMaintenanceCase, `{"description": "Tap leaks"}`)}}
 	emergency := call(toolInvolveManager, `{"reason": "emergency"}`)
@@ -362,6 +362,20 @@ func TestHandleMessage(t *testing.T) {
 			name:            "no category fits",
 			agent:           scriptedAgent{turns: []llm.Turn{{Text: "What is it about?"}}},
 			want:            []string{`create "": ` + text, "send by bot: What is it about?"},
+			wantCategorized: true,
+		},
+		{
+			name:            "the categorizer finds an emergency",
+			agent:           scriptedAgent{category: inquiry.CategoryEmergency, err: errors.New("must not be asked")},
+			want:            []string{`create "emergency": ` + text, "send by system: " + emergencyReply},
+			wantCategorized: true,
+		},
+		{
+			name:            "emergency reply can't be sent",
+			agent:           scriptedAgent{category: inquiry.CategoryEmergency, err: errors.New("must not be asked")},
+			inquiries:       flowInquiries{failedSends: 1},
+			want:            []string{`create "emergency": ` + text},
+			wantErr:         true,
 			wantCategorized: true,
 		},
 		{

@@ -161,8 +161,8 @@ func TestToolEngineInvolveManagerUpdatesInquiry(t *testing.T) {
 	if _, _, err := NewToolEngine(&fakeInquiries{}).Run(t.Context(), &inq, call(toolInvolveManager, `{"reason": "emergency"}`)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if inq.Status != inquiry.StatusNeedsManager || !inq.Escalated {
-		t.Errorf("status = %q, escalated = %v, want needs_manager and escalated", inq.Status, inq.Escalated)
+	if inq.Status != inquiry.StatusNeedsManager || inq.EscalationReason != inquiry.ReasonEmergency {
+		t.Errorf("status, escalation reason = %q, %q, want needs_manager, emergency", inq.Status, inq.EscalationReason)
 	}
 }
 
@@ -243,8 +243,8 @@ func TestToolEngineRejectsWrongCalls(t *testing.T) {
 			if !needsReply || !result.IsError || result.CallID != tt.call.ID || !strings.Contains(result.Content, tt.want) {
 				t.Errorf("result = %+v, needs reply %v, want an error for the model containing %q", result, needsReply, tt.want)
 			}
-			if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.Escalated {
-				t.Errorf("category, status, escalated = %q, %q, %v, want them unchanged", inq.Category, inq.Status, inq.Escalated)
+			if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.Escalated() {
+				t.Errorf("category, status, escalated = %q, %q, %v, want them unchanged", inq.Category, inq.Status, inq.Escalated())
 			}
 		})
 	}
@@ -267,8 +267,8 @@ func TestToolEngineFailure(t *testing.T) {
 		if _, _, err := NewToolEngine(&fakeInquiries{err: dbDown}).Run(t.Context(), &inq, tt.call); !errors.Is(err, dbDown) {
 			t.Errorf("%s: err = %v, want it to wrap %v", tt.call.Name, err, dbDown)
 		}
-		if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.Escalated {
-			t.Errorf("%s: category, status, escalated = %q, %q, %v, want them unchanged", tt.call.Name, inq.Category, inq.Status, inq.Escalated)
+		if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.Escalated() {
+			t.Errorf("%s: category, status, escalated = %q, %q, %v, want them unchanged", tt.call.Name, inq.Category, inq.Status, inq.Escalated())
 		}
 	}
 }

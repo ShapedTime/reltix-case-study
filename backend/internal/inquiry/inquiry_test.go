@@ -71,6 +71,29 @@ func TestCreateWithoutCategory(t *testing.T) {
 	}
 }
 
+// An emergency is with the manager as soon as it is saved.
+func TestCreateEmergency(t *testing.T) {
+	svc, db := setup(t)
+	tenant := db.addTenant(db.addManager())
+
+	created, err := svc.Create(t.Context(), tenant, CategoryEmergency, "I smell gas")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	saved, err := svc.Get(t.Context(), AsTenant(tenant), created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	for name, inq := range map[string]Inquiry{"created": created, "saved": saved} {
+		if inq.Category != CategoryEmergency || inq.Status != StatusNeedsManager || inq.EscalationReason != ReasonEmergency {
+			t.Errorf("%s: category, status, escalation reason = %q, %q, %q, want emergency, needs_manager, emergency", name, inq.Category, inq.Status, inq.EscalationReason)
+		}
+		if msgs, want := thread(inq), []string{"tenant: I smell gas"}; !slices.Equal(msgs, want) {
+			t.Errorf("%s: messages = %q, want %q", name, msgs, want)
+		}
+	}
+}
+
 func TestOutOfScopeIsNotFound(t *testing.T) {
 	svc, db := setup(t)
 	m1, m2 := db.addManager(), db.addManager()
@@ -112,14 +135,29 @@ func TestListByManager(t *testing.T) {
 		}
 		return inq.ID
 	}
-	escalated, older, newer, other := create(tenantA), create(tenantA), create(tenantB), create(tenantC)
-	db.exec(`UPDATE inquiry.inquiries SET status = 'needs_manager' WHERE id = $1`, escalated)
+	escalate := func(tenant uuid.UUID, reason EscalationReason) uuid.UUID {
+		t.Helper()
+		id := create(tenant)
+		if err := svc.Escalate(t.Context(), tenant, id, reason); err != nil {
+			t.Fatalf("Escalate: %v", err)
+		}
+		return id
+	}
+	// Oldest first, so by the latest message alone the list would be reversed.
+	oldEmergency := escalate(tenantA, ReasonEmergency)
+	newEmergency := escalate(tenantB, ReasonEmergency)
+	escalated := escalate(tenantA, ReasonBotAsked)
+	answeredEmergency := escalate(tenantA, ReasonEmergency)
+	if _, err := svc.AppendMessage(t.Context(), AsManager(m1), answeredEmergency, AuthorManager, "Someone is on the way"); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	older, newer, other := create(tenantA), create(tenantB), create(tenantC)
 
 	for name, tt := range map[string]struct {
 		manager uuid.UUID
 		want    []uuid.UUID
 	}{
-		"M1": {m1, []uuid.UUID{escalated, newer, older}},
+		"M1": {m1, []uuid.UUID{newEmergency, oldEmergency, escalated, newer, older, answeredEmergency}},
 		"M2": {m2, []uuid.UUID{other}},
 	} {
 		inqs, err := svc.ListByManager(t.Context(), tt.manager)
@@ -530,7 +568,7 @@ func TestEscalate(t *testing.T) {
 	}
 
 	// The older one, which would otherwise be last.
-	if err := svc.Escalate(t.Context(), tenant, ids[0], ReasonEmergency); err != nil {
+	if err := svc.Escalate(t.Context(), tenant, ids[0], ReasonTenantAsked); err != nil {
 		t.Fatalf("Escalate: %v", err)
 	}
 
@@ -541,15 +579,35 @@ func TestEscalate(t *testing.T) {
 	if len(inqs) != 2 || inqs[0].ID != ids[0] || inqs[0].Status != StatusNeedsManager {
 		t.Fatalf("inbox = %+v, want the escalated inquiry %s first", inqs, ids[0])
 	}
-	if !inqs[0].Escalated || inqs[1].Escalated {
-		t.Errorf("escalated = %v, %v, want only the first", inqs[0].Escalated, inqs[1].Escalated)
+	if inqs[0].EscalationReason != ReasonTenantAsked || inqs[1].Escalated() {
+		t.Errorf("escalation reasons = %q, %q, want only the first escalated, as tenant_asked", inqs[0].EscalationReason, inqs[1].EscalationReason)
 	}
-	var reason EscalationReason
-	if err := db.admin.QueryRow(t.Context(), `SELECT escalation_reason FROM inquiry.inquiries WHERE id = $1`, ids[0]).Scan(&reason); err != nil {
-		t.Fatalf("read escalation reason: %v", err)
+}
+
+// Once an inquiry is an emergency, it stays one.
+func TestEscalateKeepsEmergency(t *testing.T) {
+	svc, db := setup(t)
+	tenant := db.addTenant(db.addManager())
+	inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
 	}
-	if reason != ReasonEmergency {
-		t.Errorf("escalation reason = %q, want %q", reason, ReasonEmergency)
+
+	for _, step := range []struct{ reason, want EscalationReason }{
+		{ReasonBotAsked, ReasonBotAsked},
+		{ReasonEmergency, ReasonEmergency},
+		{ReasonTenantAsked, ReasonEmergency},
+	} {
+		if err := svc.Escalate(t.Context(), tenant, inq.ID, step.reason); err != nil {
+			t.Fatalf("Escalate with %s: %v", step.reason, err)
+		}
+		got, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.EscalationReason != step.want {
+			t.Errorf("after escalating with %s: reason = %q, want %q", step.reason, got.EscalationReason, step.want)
+		}
 	}
 }
 
@@ -557,11 +615,12 @@ func TestEscalate(t *testing.T) {
 func TestEscalateReasons(t *testing.T) {
 	svc, db := setup(t)
 	tenant := db.addTenant(db.addManager())
-	inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
 	for _, reason := range []EscalationReason{ReasonBotAsked, ReasonTenantAsked, ReasonEmergency, ReasonLLMUnavailable, ReasonReplyUnavailable} {
+		// A new one each time, because an emergency would keep its reason.
+		inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
 		if err := svc.Escalate(t.Context(), tenant, inq.ID, reason); err != nil {
 			t.Errorf("Escalate with %s: %v", reason, err)
 		}
@@ -594,7 +653,7 @@ func TestAppendMessageStatus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
-			if inq.Escalated {
+			if inq.Escalated() {
 				t.Error("a new inquiry is escalated")
 			}
 			if escalated {
@@ -625,8 +684,8 @@ func TestAppendMessageStatus(t *testing.T) {
 					t.Fatalf("Get as manager: %v", err)
 				}
 				for _, got := range append(byTenant, asTenant, asManager) {
-					if got.Status != want || got.Escalated != escalated {
-						t.Errorf("after a message by the %s: status = %q, escalated = %v, want %q, %v", s.author, got.Status, got.Escalated, want, escalated)
+					if got.Status != want || got.Escalated() != escalated {
+						t.Errorf("after a message by the %s: status = %q, escalated = %v, want %q, %v", s.author, got.Status, got.Escalated(), want, escalated)
 					}
 				}
 			}

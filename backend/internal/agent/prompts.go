@@ -17,14 +17,15 @@ var promptTemplates = template.Must(template.ParseFS(promptFiles, "prompts/*.md"
 // promptData holds the words that the prompts and the code must agree on. It
 // never holds tenant data, which goes into an agent's input instead.
 var promptData = struct {
-	NoMatch, NoCategory string
-	Repair, GeneralInfo inquiry.Category
-	NeedsManager        inquiry.Status
+	NoMatch, NoCategory            string
+	Repair, GeneralInfo, Emergency inquiry.Category
+	NeedsManager                   inquiry.Status
 }{
 	NoMatch:      noMatch,
 	NoCategory:   noCategory,
 	Repair:       inquiry.CategoryRepair,
 	GeneralInfo:  inquiry.CategoryGeneralInfo,
+	Emergency:    inquiry.CategoryEmergency,
 	NeedsManager: inquiry.StatusNeedsManager,
 }
 

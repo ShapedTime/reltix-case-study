@@ -77,7 +77,8 @@ func checkRowSecurity(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 // Create opens an inquiry with the tenant's first message. An empty category
-// means the message could not be categorized.
+// means the message could not be categorized. An emergency is escalated at once,
+// so that there is never one the manager doesn't know about.
 func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, category Category, text string) (Inquiry, error) {
 	var inq Inquiry
 	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
@@ -87,8 +88,19 @@ func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, category Categ
 			return err
 		}
 		msg, err := db.insertMessage(ctx, inq.ID, tenantID, direction(AuthorTenant), AuthorTenant, text)
+		if err != nil {
+			return err
+		}
 		inq.Messages = []Message{msg}
-		return err
+
+		if category == CategoryEmergency {
+			if err := db.escalateInquiry(ctx, tenantID, inq.ID, ReasonEmergency); err != nil {
+				return err
+			}
+			inq.Status = StatusNeedsManager
+			inq.EscalationReason = ReasonEmergency
+		}
+		return nil
 	})
 	if err != nil {
 		return Inquiry{}, fmt.Errorf("create inquiry: %w", err)
@@ -158,7 +170,8 @@ func (s *Service) Get(ctx context.Context, scope Scope, inquiryID uuid.UUID) (In
 }
 
 // ListByManager returns the inquiries of the manager's tenants: those that need
-// the manager first, then by latest message. Messages are not loaded.
+// the manager first, emergencies before others, then by latest message. Messages
+// are not loaded.
 func (s *Service) ListByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
 	var inqs []Inquiry
 	err := s.withScope(ctx, AsManager(managerID), func(db store) error {
@@ -188,7 +201,8 @@ func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit in
 }
 
 // Escalate hands the tenant's inquiry to the manager. It stays Escalated for
-// good, whatever its status is later.
+// good, whatever its status is later. If it already was an emergency, it keeps
+// that reason.
 func (s *Service) Escalate(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
 	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
 		return db.escalateInquiry(ctx, tenantID, inquiryID, reason)

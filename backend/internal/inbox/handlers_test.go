@@ -24,13 +24,14 @@ var (
 	caseID     = uuid.MustParse("e0000000-0000-4000-8000-000000000001")
 	createdAt  = time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 	tapInquiry = inquiry.Inquiry{
-		ID:            inquiryID,
-		Reference:     "R-26-1000",
-		TenantID:      tenantID,
-		Category:      inquiry.CategoryRepair,
-		Status:        inquiry.StatusNeedsManager,
-		CreatedAt:     createdAt,
-		LastMessageAt: createdAt.Add(time.Minute),
+		ID:               inquiryID,
+		Reference:        "R-26-1000",
+		TenantID:         tenantID,
+		Category:         inquiry.CategoryRepair,
+		Status:           inquiry.StatusNeedsManager,
+		EscalationReason: inquiry.ReasonTenantAsked,
+		CreatedAt:        createdAt,
+		LastMessageAt:    createdAt.Add(time.Minute),
 		Messages: []inquiry.Message{
 			{ID: messageID, Author: inquiry.AuthorTenant, Body: "kitchen tap is leaking", CreatedAt: createdAt},
 		},
@@ -141,7 +142,7 @@ func TestInbox(t *testing.T) {
 
 		fields = `"id":"c0000000-0000-4000-8000-000000000001","reference":"R-26-1000",` +
 			`"tenant_id":"b0000000-0000-4000-8000-000000000001","tenant_name":"Anna Schmidt",` +
-			`"category":"repair","status":"needs_manager",` +
+			`"category":"repair","status":"needs_manager","escalation_reason":"tenant_asked",` +
 			`"created_at":"2026-12-18T09:00:00Z","last_message_at":"2026-12-18T09:01:00Z"`
 		messages = `[{"id":"d0000000-0000-4000-8000-000000000001","author":"tenant",` +
 			`"body":"kitchen tap is leaking","created_at":"2026-12-18T09:00:00Z"}]`

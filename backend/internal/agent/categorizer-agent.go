@@ -14,10 +14,10 @@ import (
 // noCategory is the model's reply when no category fits the message.
 const noCategory = "none"
 
-// A message that fits both categories counts as a repair. In a real product an
-// analyzer agent would run first to process and transform the message. It would
-// split "my heating is broken, and what are your office hours?" in two and start
-// the flow for each part, giving two inquiries.
+// An emergency wins over every other category, and a repair over general info. In
+// a real product an analyzer agent would run first to process and transform the
+// message. It would split "my heating is broken, and what are your office hours?"
+// in two and start the flow for each part, giving two inquiries.
 var categorizerInstructions = renderPrompt("categorizer.md")
 
 // categorizerAgent picks the category of a new inquiry from its first message.
@@ -56,6 +56,8 @@ func (a *categorizerAgent) CategorizeMessage(ctx context.Context, text string) (
 		return inquiry.CategoryRepair, nil
 	case string(inquiry.CategoryGeneralInfo):
 		return inquiry.CategoryGeneralInfo, nil
+	case string(inquiry.CategoryEmergency):
+		return inquiry.CategoryEmergency, nil
 	case noCategory:
 		return "", nil
 	}
