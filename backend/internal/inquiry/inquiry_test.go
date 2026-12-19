@@ -85,8 +85,8 @@ func TestCreateEmergency(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 	for name, inq := range map[string]Inquiry{"created": created, "saved": saved} {
-		if inq.Category != CategoryEmergency || inq.Status != StatusNeedsManager || inq.EscalationReason != ReasonEmergency {
-			t.Errorf("%s: category, status, escalation reason = %q, %q, %q, want emergency, needs_manager, emergency", name, inq.Category, inq.Status, inq.EscalationReason)
+		if inq.Category != CategoryEmergency || inq.Status != StatusNeedsManager || inq.HandledBy != HandledByManager || inq.EscalationReason != ReasonEmergency {
+			t.Errorf("%s: category, status, handler, escalation reason = %q, %q, %q, %q, want emergency, needs_manager, manager, emergency", name, inq.Category, inq.Status, inq.HandledBy, inq.EscalationReason)
 		}
 		if msgs, want := thread(inq), []string{"tenant: I smell gas"}; !slices.Equal(msgs, want) {
 			t.Errorf("%s: messages = %q, want %q", name, msgs, want)
@@ -152,12 +152,16 @@ func TestListByManager(t *testing.T) {
 		t.Fatalf("AppendMessage: %v", err)
 	}
 	older, newer, other := create(tenantA), create(tenantB), create(tenantC)
+	resolved := create(tenantA)
+	if err := svc.ResolveByBot(t.Context(), tenantA, resolved); err != nil {
+		t.Fatalf("ResolveByBot: %v", err)
+	}
 
 	for name, tt := range map[string]struct {
 		manager uuid.UUID
 		want    []uuid.UUID
 	}{
-		"M1": {m1, []uuid.UUID{newEmergency, oldEmergency, escalated, newer, older, answeredEmergency}},
+		"M1": {m1, []uuid.UUID{newEmergency, oldEmergency, escalated, newer, older, answeredEmergency, resolved}},
 		"M2": {m2, []uuid.UUID{other}},
 	} {
 		inqs, err := svc.ListByManager(t.Context(), tt.manager)
@@ -579,8 +583,11 @@ func TestEscalate(t *testing.T) {
 	if len(inqs) != 2 || inqs[0].ID != ids[0] || inqs[0].Status != StatusNeedsManager {
 		t.Fatalf("inbox = %+v, want the escalated inquiry %s first", inqs, ids[0])
 	}
-	if inqs[0].EscalationReason != ReasonTenantAsked || inqs[1].Escalated() {
+	if inqs[0].EscalationReason != ReasonTenantAsked || inqs[1].EscalationReason != "" {
 		t.Errorf("escalation reasons = %q, %q, want only the first escalated, as tenant_asked", inqs[0].EscalationReason, inqs[1].EscalationReason)
+	}
+	if inqs[0].HandledBy != HandledByManager || inqs[1].HandledBy != HandledByBot {
+		t.Errorf("handlers = %q, %q, want manager, bot", inqs[0].HandledBy, inqs[1].HandledBy)
 	}
 }
 
@@ -627,54 +634,81 @@ func TestEscalateReasons(t *testing.T) {
 	}
 }
 
-// Only an escalated inquiry changes its status with each message, and it stays
-// escalated.
+// The manager handles an inquiry once they reply or are called to it, but not if the
+// bot only failed to answer. Only then does each message change its status.
 func TestAppendMessageStatus(t *testing.T) {
 	svc, db := setup(t)
 	manager := db.addManager()
 
 	type step struct {
-		scope  func(tenant uuid.UUID) Scope
-		author Author
-		want   Status // if the inquiry was escalated
+		author      Author
+		wantHandler Handler
+		wantStatus  Status
 	}
-	asManager := func(uuid.UUID) Scope { return AsManager(manager) }
-	steps := []step{
-		{AsTenant, AuthorBot, StatusNeedsManager},
-		{asManager, AuthorManager, StatusWaitingOnTenant},
-		{AsTenant, AuthorSystem, StatusWaitingOnTenant},
-		{AsTenant, AuthorTenant, StatusNeedsManager},
+	afterTakeover := []step{
+		{AuthorManager, HandledByManager, StatusWaitingOnTenant},
+		{AuthorSystem, HandledByManager, StatusWaitingOnTenant},
+		{AuthorTenant, HandledByManager, StatusNeedsManager},
+		{AuthorSystem, HandledByManager, StatusNeedsManager},
+		{AuthorManager, HandledByManager, StatusWaitingOnTenant},
 	}
 
-	for name, escalated := range map[string]bool{"escalated": true, "never escalated": false} {
+	for name, tt := range map[string]struct {
+		reason EscalationReason // not escalated when empty
+		steps  []step           // before the manager's first reply
+	}{
+		"never escalated": {"", []step{
+			{AuthorBot, HandledByBot, StatusBotHandling},
+			{AuthorSystem, HandledByBot, StatusBotHandling},
+			{AuthorTenant, HandledByBot, StatusBotHandling},
+		}},
+		"escalated": {ReasonTenantAsked, []step{
+			{AuthorBot, HandledByManager, StatusNeedsManager},
+			{AuthorTenant, HandledByManager, StatusNeedsManager},
+		}},
+		"the LLM failed": {ReasonLLMUnavailable, []step{
+			{AuthorSystem, HandledByBot, StatusNeedsManager},
+			{AuthorTenant, HandledByBot, StatusNeedsManager},
+			{AuthorBot, HandledByBot, StatusNeedsManager},
+		}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			tenant := db.addTenant(manager)
 			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
-			if inq.Escalated() {
-				t.Error("a new inquiry is escalated")
+			if inq.HandledBy != HandledByBot {
+				t.Errorf("a new inquiry is handled by the %s, want the bot", inq.HandledBy)
 			}
-			if escalated {
-				if err := svc.Escalate(t.Context(), tenant, inq.ID, ReasonTenantAsked); err != nil {
+			if tt.reason != "" {
+				if err := svc.Escalate(t.Context(), tenant, inq.ID, tt.reason); err != nil {
 					t.Fatalf("Escalate: %v", err)
 				}
 			}
 
-			for _, s := range steps {
-				want := StatusBotHandling
-				if escalated {
-					want = s.want
+			for i, s := range slices.Concat(tt.steps, afterTakeover) {
+				scope := AsTenant(tenant)
+				if s.author == AuthorManager {
+					scope = AsManager(manager)
 				}
-				if _, err := svc.AppendMessage(t.Context(), s.scope(tenant), inq.ID, s.author, "hello"); err != nil {
+				appended, err := svc.AppendMessage(t.Context(), scope, inq.ID, s.author, "hello")
+				if err != nil {
 					t.Fatalf("AppendMessage by the %s: %v", s.author, err)
+				}
+				if got := len(appended.Messages); got != i+2 {
+					t.Errorf("AppendMessage returned %d messages, want %d", got, i+2)
 				}
 
 				byTenant, err := svc.ListByTenant(t.Context(), tenant, 0)
 				if err != nil {
 					t.Fatalf("ListByTenant: %v", err)
 				}
+				byManager, err := svc.ListByManager(t.Context(), manager)
+				if err != nil {
+					t.Fatalf("ListByManager: %v", err)
+				}
+				byManager = slices.DeleteFunc(byManager, func(other Inquiry) bool { return other.ID != inq.ID })
 				asTenant, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
 				if err != nil {
 					t.Fatalf("Get as tenant: %v", err)
@@ -683,11 +717,290 @@ func TestAppendMessageStatus(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Get as manager: %v", err)
 				}
-				for _, got := range append(byTenant, asTenant, asManager) {
-					if got.Status != want || got.Escalated() != escalated {
-						t.Errorf("after a message by the %s: status = %q, escalated = %v, want %q, %v", s.author, got.Status, got.Escalated(), want, escalated)
+				for _, got := range slices.Concat(byTenant, byManager, []Inquiry{appended, asTenant, asManager}) {
+					if got.Status != s.wantStatus || got.HandledBy != s.wantHandler || got.EscalationReason != tt.reason {
+						t.Errorf("after message %d by the %s: status, handler, reason = %q, %q, %q, want %q, %q, %q", i+1, s.author,
+							got.Status, got.HandledBy, got.EscalationReason, s.wantStatus, s.wantHandler, tt.reason)
 					}
 				}
+			}
+		})
+	}
+}
+
+// A manager can resolve an inquiry in any status. The bot then handles it again,
+// unless it was an emergency.
+func TestResolve(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+
+	for name, tt := range map[string]struct {
+		category    Category
+		reason      EscalationReason // not escalated when empty
+		replied     bool             // by the manager
+		wantHandler Handler
+		wantAfter   Status // once the tenant writes again
+	}{
+		"handled by the bot":        {CategoryRepair, "", false, HandledByBot, StatusResolved},
+		"taken over":                {CategoryRepair, "", true, HandledByBot, StatusResolved},
+		"escalated":                 {CategoryRepair, ReasonTenantAsked, false, HandledByBot, StatusResolved},
+		"escalated and answered":    {CategoryRepair, ReasonBotAsked, true, HandledByBot, StatusResolved},
+		"the LLM failed":            {"", ReasonLLMUnavailable, false, HandledByBot, StatusResolved},
+		"emergency":                 {CategoryEmergency, "", true, HandledByManager, StatusNeedsManager},
+		"emergency during a repair": {CategoryRepair, ReasonEmergency, true, HandledByManager, StatusNeedsManager},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, tt.category, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if tt.reason != "" {
+				if err := svc.Escalate(t.Context(), tenant, inq.ID, tt.reason); err != nil {
+					t.Fatalf("Escalate: %v", err)
+				}
+			}
+			if tt.replied {
+				if inq, err = svc.AppendMessage(t.Context(), AsManager(manager), inq.ID, AuthorManager, "It is fixed"); err != nil {
+					t.Fatalf("AppendMessage by the manager: %v", err)
+				}
+			}
+
+			if err := svc.Resolve(t.Context(), manager, inq.ID, inq.LastMessageAt); err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			got, err := svc.Get(t.Context(), AsManager(manager), inq.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.Status != StatusResolved || got.HandledBy != tt.wantHandler {
+				t.Errorf("status, handler = %q, %q, want resolved, %q", got.Status, got.HandledBy, tt.wantHandler)
+			}
+			if db.resolvedAt(inq.ID) == nil {
+				t.Error("resolved_at is not set")
+			}
+
+			got, err = svc.AppendMessage(t.Context(), AsTenant(tenant), inq.ID, AuthorTenant, "thanks")
+			if err != nil {
+				t.Fatalf("AppendMessage by the tenant: %v", err)
+			}
+			if got.Status != tt.wantAfter || got.HandledBy != tt.wantHandler {
+				t.Errorf("after the tenant's thanks: status, handler = %q, %q, want %q, %q", got.Status, got.HandledBy, tt.wantAfter, tt.wantHandler)
+			}
+		})
+	}
+}
+
+// A resolved inquiry is open again once the manager is called to it or writes in it.
+// The time it was resolved is kept.
+func TestReopen(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+
+	for name, tt := range map[string]struct {
+		reopen      func(tenant, inquiryID uuid.UUID) error
+		wantHandler Handler
+		wantStatus  Status
+	}{
+		"the bot calls the manager": {
+			func(tenant, id uuid.UUID) error { return svc.Escalate(t.Context(), tenant, id, ReasonBotAsked) },
+			HandledByManager, StatusNeedsManager,
+		},
+		"the LLM fails": {
+			func(tenant, id uuid.UUID) error {
+				return svc.Escalate(t.Context(), tenant, id, ReasonLLMUnavailable)
+			},
+			HandledByBot, StatusNeedsManager,
+		},
+		"the manager writes": {
+			func(_, id uuid.UUID) error {
+				_, err := svc.AppendMessage(t.Context(), AsManager(manager), id, AuthorManager, "One more thing")
+				return err
+			},
+			HandledByManager, StatusWaitingOnTenant,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := svc.Resolve(t.Context(), manager, inq.ID, inq.LastMessageAt); err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			resolvedAt := db.resolvedAt(inq.ID)
+
+			if err := tt.reopen(tenant, inq.ID); err != nil {
+				t.Fatalf("reopen: %v", err)
+			}
+
+			got, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.Status != tt.wantStatus || got.HandledBy != tt.wantHandler {
+				t.Errorf("status, handler = %q, %q, want %q, %q", got.Status, got.HandledBy, tt.wantStatus, tt.wantHandler)
+			}
+			if after := db.resolvedAt(inq.ID); resolvedAt == nil || after == nil || !after.Equal(*resolvedAt) {
+				t.Errorf("resolved_at = %v, want it kept as %v", after, resolvedAt)
+			}
+		})
+	}
+}
+
+// Resolving must not hide a message that the manager hasn't seen.
+func TestResolveRefused(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	tenant := db.addTenant(manager)
+	seen, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := svc.Escalate(t.Context(), tenant, seen.ID, ReasonTenantAsked); err != nil {
+		t.Fatalf("Escalate: %v", err)
+	}
+	latest, err := svc.AppendMessage(t.Context(), AsTenant(tenant), seen.ID, AuthorTenant, "now the floor is wet")
+	if err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	for name, tt := range map[string]struct {
+		manager, inquiryID uuid.UUID
+		lastMessageAt      time.Time
+		want               error
+	}{
+		"new message":     {manager, seen.ID, seen.LastMessageAt, errs.ErrInquiryChanged},
+		"another manager": {db.addManager(), seen.ID, latest.LastMessageAt, errs.ErrInquiryNotFound},
+		"unknown inquiry": {manager, uuid.New(), latest.LastMessageAt, errs.ErrInquiryNotFound},
+	} {
+		if err := svc.Resolve(t.Context(), tt.manager, tt.inquiryID, tt.lastMessageAt); !errors.Is(err, tt.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tt.want)
+		}
+	}
+
+	got, err := svc.Get(t.Context(), AsTenant(tenant), seen.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Status != StatusNeedsManager || got.HandledBy != HandledByManager {
+		t.Errorf("status, handler = %q, %q, want them unchanged", got.Status, got.HandledBy)
+	}
+}
+
+// The bot can't resolve what the manager still has to look at, or already resolved.
+func TestResolveByBot(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+
+	for name, tt := range map[string]struct {
+		prepare func(tenant uuid.UUID, inq Inquiry) error
+		wantErr error
+		want    Status
+	}{
+		"handled by the bot": {
+			func(uuid.UUID, Inquiry) error { return nil },
+			nil, StatusResolved,
+		},
+		"the manager took over": {
+			func(_ uuid.UUID, inq Inquiry) error {
+				_, err := svc.AppendMessage(t.Context(), AsManager(manager), inq.ID, AuthorManager, "Does Tuesday suit you?")
+				return err
+			},
+			errs.ErrInquiryNeedsManager, StatusWaitingOnTenant,
+		},
+		"the LLM failed before": {
+			func(tenant uuid.UUID, inq Inquiry) error {
+				return svc.Escalate(t.Context(), tenant, inq.ID, ReasonLLMUnavailable)
+			},
+			errs.ErrInquiryNeedsManager, StatusNeedsManager,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, CategoryGeneralInfo, "what are the quiet hours?")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if err := tt.prepare(tenant, inq); err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+
+			if err := svc.ResolveByBot(t.Context(), tenant, inq.ID); !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+
+			got, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.Status != tt.want {
+				t.Errorf("status = %q, want %q", got.Status, tt.want)
+			}
+			if resolved := db.resolvedAt(inq.ID) != nil; resolved != (tt.want == StatusResolved) {
+				t.Errorf("resolved_at is set: %v, want it only for a resolved inquiry", resolved)
+			}
+		})
+	}
+}
+
+// Closing a case resolves its inquiry, unless the tenant waits for the manager or
+// doesn't know about it yet.
+func TestClosedCaseResolvesInquiry(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	nextWeek := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 7)
+
+	for name, tt := range map[string]struct {
+		status       CaseStatus
+		scheduledFor *time.Time
+		replied      bool             // the manager has written to the tenant
+		reason       EscalationReason // not escalated when empty
+		sendErr      error
+		want         Status
+		wantHandler  Handler
+	}{
+		"done":                    {status: CaseDone, want: StatusResolved, wantHandler: HandledByBot},
+		"cancelled":               {status: CaseCancelled, want: StatusResolved, wantHandler: HandledByBot},
+		"done after a takeover":   {status: CaseDone, replied: true, want: StatusResolved, wantHandler: HandledByBot},
+		"done after an emergency": {status: CaseDone, reason: ReasonEmergency, replied: true, want: StatusResolved, wantHandler: HandledByManager},
+		"the tenant waits":        {status: CaseDone, reason: ReasonTenantAsked, want: StatusNeedsManager, wantHandler: HandledByManager},
+		"the tenant isn't told":   {status: CaseDone, sendErr: errors.New("bot was blocked by the user"), want: StatusBotHandling, wantHandler: HandledByBot},
+		"scheduled":               {status: CaseScheduled, scheduledFor: &nextWeek, want: StatusBotHandling, wantHandler: HandledByBot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			mc, err := svc.CreateMaintenanceCase(t.Context(), tenant, inq.ID, "Kitchen tap leaks")
+			if err != nil {
+				t.Fatalf("CreateMaintenanceCase: %v", err)
+			}
+			if tt.reason != "" {
+				if err := svc.Escalate(t.Context(), tenant, inq.ID, tt.reason); err != nil {
+					t.Fatalf("Escalate: %v", err)
+				}
+			}
+			if tt.replied {
+				if _, err := svc.AppendMessage(t.Context(), AsManager(manager), inq.ID, AuthorManager, "I'll send someone"); err != nil {
+					t.Fatalf("AppendMessage: %v", err)
+				}
+			}
+			svc.SetGateway(gatewayFunc(func(context.Context, uuid.UUID, string) error { return tt.sendErr }))
+
+			if _, _, err := svc.UpdateMaintenanceCase(t.Context(), manager, mc.ID, tt.status, tt.scheduledFor); err != nil {
+				t.Fatalf("UpdateMaintenanceCase: %v", err)
+			}
+
+			got, err := svc.Get(t.Context(), AsTenant(tenant), inq.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.Status != tt.want || got.HandledBy != tt.wantHandler {
+				t.Errorf("status, handler = %q, %q, want %q, %q", got.Status, got.HandledBy, tt.want, tt.wantHandler)
 			}
 		})
 	}
@@ -714,7 +1027,7 @@ func TestSendMessageToTenant(t *testing.T) {
 		wantStatus Status
 	}{
 		"manager":                           {scope: asManager, author: AuthorManager, escalated: true, wantStatus: StatusWaitingOnTenant},
-		"manager, never escalated":          {scope: asManager, author: AuthorManager, wantStatus: StatusBotHandling},
+		"manager, never escalated":          {scope: asManager, author: AuthorManager, wantStatus: StatusWaitingOnTenant},
 		"bot":                               {scope: AsTenant, author: AuthorBot, escalated: true, wantStatus: StatusNeedsManager},
 		"sending the manager's reply fails": {scope: asManager, author: AuthorManager, escalated: true, sendErr: blocked, wantStatus: StatusNeedsManager},
 	} {
@@ -806,32 +1119,41 @@ func TestTenantMessageDuringSend(t *testing.T) {
 	svc, db := setup(t)
 	manager := db.addManager()
 
-	for author, scope := range map[Author]func(tenant uuid.UUID) Scope{
-		AuthorManager: func(uuid.UUID) Scope { return AsManager(manager) },
-		AuthorBot:     AsTenant,
+	for name, tt := range map[string]struct {
+		author     Author
+		escalated  bool
+		wantStatus Status
+	}{
+		"manager":                  {AuthorManager, true, StatusNeedsManager},
+		"manager, never escalated": {AuthorManager, false, StatusNeedsManager},
+		"bot":                      {AuthorBot, true, StatusNeedsManager},
+		"bot, never escalated":     {AuthorBot, false, StatusBotHandling},
 	} {
-		t.Run(string(author), func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			tenant := db.addTenant(manager)
 			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
-			if err := svc.Escalate(t.Context(), tenant, inq.ID, ReasonTenantAsked); err != nil {
-				t.Fatalf("Escalate: %v", err)
+			if tt.escalated {
+				if err := svc.Escalate(t.Context(), tenant, inq.ID, ReasonTenantAsked); err != nil {
+					t.Fatalf("Escalate: %v", err)
+				}
+			}
+			scope := AsTenant(tenant)
+			if tt.author == AuthorManager {
+				scope = AsManager(manager)
 			}
 			var during Inquiry
 			svc.SetGateway(gatewayFunc(func(ctx context.Context, _ uuid.UUID, _ string) error {
 				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				defer cancel()
-				if _, err := svc.AppendMessage(ctx, AsTenant(tenant), inq.ID, AuthorTenant, "now the floor is wet"); err != nil {
-					return err
-				}
 				var err error
-				during, err = svc.Get(ctx, AsTenant(tenant), inq.ID)
+				during, err = svc.AppendMessage(ctx, AsTenant(tenant), inq.ID, AuthorTenant, "now the floor is wet")
 				return err
 			}))
 
-			if _, err := svc.SendMessageToTenant(t.Context(), scope(tenant), inq.ID, author, "I'll send someone"); err != nil {
+			if _, err := svc.SendMessageToTenant(t.Context(), scope, inq.ID, tt.author, "I'll send someone"); err != nil {
 				t.Fatalf("SendMessageToTenant: %v", err)
 			}
 
@@ -842,8 +1164,8 @@ func TestTenantMessageDuringSend(t *testing.T) {
 			if len(got.Messages) != 3 {
 				t.Errorf("messages = %q, want all 3", thread(got))
 			}
-			if got.Status != StatusNeedsManager {
-				t.Errorf("status = %q, want %q", got.Status, StatusNeedsManager)
+			if got.Status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", got.Status, tt.wantStatus)
 			}
 			if !got.LastMessageAt.Equal(during.LastMessageAt) {
 				t.Errorf("LastMessageAt = %v, want the tenant's %v", got.LastMessageAt, during.LastMessageAt)
@@ -891,6 +1213,9 @@ func TestToolWritesOfAnotherTenantAreNotFound(t *testing.T) {
 
 	if err := svc.UpdateCategory(t.Context(), tenantB, inq.ID, CategoryGeneralInfo); !errors.Is(err, errs.ErrInquiryNotFound) {
 		t.Errorf("UpdateCategory: err = %v, want errs.ErrInquiryNotFound", err)
+	}
+	if err := svc.ResolveByBot(t.Context(), tenantB, inq.ID); !errors.Is(err, errs.ErrInquiryNotFound) {
+		t.Errorf("ResolveByBot: err = %v, want errs.ErrInquiryNotFound", err)
 	}
 
 	mc, err := svc.CreateMaintenanceCase(t.Context(), tenantA, inq.ID, "Kitchen tap leaks")
@@ -1020,6 +1345,17 @@ func (db *testDB) exec(sql string, args ...any) {
 	if _, err := db.admin.Exec(context.Background(), sql, args...); err != nil {
 		db.t.Fatalf("%s: %v", sql, err)
 	}
+}
+
+// resolvedAt returns when the inquiry was last resolved. Only reports need it, so
+// the service doesn't read it.
+func (db *testDB) resolvedAt(inquiryID uuid.UUID) *time.Time {
+	db.t.Helper()
+	var at *time.Time
+	if err := db.admin.QueryRow(db.t.Context(), `SELECT resolved_at FROM inquiry.inquiries WHERE id = $1`, inquiryID).Scan(&at); err != nil {
+		db.t.Fatalf("read resolved_at: %v", err)
+	}
+	return at
 }
 
 func (db *testDB) addManager() uuid.UUID {

@@ -41,13 +41,15 @@ Per message: resolve tenant → load the tenant's recent history → historic ag
 
 The process agent answers the last message of the inquiry it is given. It only gets the instructions (`prompts/process-*.md`) and the tools (`toolsFor`) of the inquiry's category. An inquiry without a category has its own: the agent asks what it is about if the message is too vague, calls `update_category` once the topic is clear, and hands everything else to the manager. After `update_category`, the orchestrator processes the same message again in a new conversation, with the new category's instructions and tools. The process agent never gets an inquiry with the category `emergency`. If an emergency comes up in another inquiry, it involves the manager with the reason `emergency`, and the category stays.
 
-Tools are actions (`involve_manager`, `create_maintenance_case`), lookups (`check_maintenance_case`) or `update_category`. The orchestrator runs all calls of a turn, then sends the turn's text to the tenant. It hands the results back to the agent for another turn instead if one of them is a lookup or a rejected call, or if the turn has no text, which is common: models often call a tool without writing anything, and newer ones can return the text as hidden thinking.
+Tools are actions (`involve_manager`, `create_maintenance_case`, `resolve_inquiry`), lookups (`check_maintenance_case`) or `update_category`. The orchestrator runs all calls of a turn, then sends the turn's text to the tenant. It hands the results back to the agent for another turn instead if one of them is a lookup or a rejected call, or if the turn has no text, which is common: models often call a tool without writing anything, and newer ones can return the text as hidden thinking.
 
 Secrets come from the environment only, never `backend/config.yml`. A package with settings declares its own `Config` struct and takes it as an argument; `internal/config` composes and loads them, and only `cmd/server` imports it.
 
 The existing platform is stubbed in Postgres (`platform` schema). Maintenance cases are opened, read and updated only through `ExternalPlatformStub`, which has its own connections and never joins an `inquiry` transaction. Case status is read from the stub each time it is needed, never copied onto the inquiry.
 
 A case is `open`, `scheduled`, `cancelled` or `done`. Only managers change it, through `inbox`, and never back to `open`. `inquiry.UpdateMaintenanceCase` then sends the tenant a fixed message in the case's inquiry, except for a visit before today (UTC, in the API and the frontend). If it can't be sent, the change stays and the manager is told.
+
+An inquiry is resolved in three ways: by the manager through `inbox`, which refuses if there is a message they haven't seen; by the bot with `resolve_inquiry`, unless its case is open or scheduled or the manager is needed; or by closing its case, once the tenant is told, unless it is `needs_manager`. `resolved_at` is kept when it is reopened.
 
 ## Invariants
 
@@ -58,8 +60,11 @@ A case is `open`, `scheduled`, `cancelled` or `done`. Only managers change it, t
 - The server connects as role `reltix_app` so row-level security applies. Each transaction on `inquiry` tables sets exactly one of `app.tenant_id` or `app.manager_id`, locally to the transaction. Queries still filter explicitly.
 - Prompts contain only the current tenant's data. It goes into an agent's YAML input, never into a prompt template.
 - `inquiry.Create` escalates an inquiry with the category `emergency` in the same transaction, so the manager always has it. The escalation reason `emergency` is never replaced by another one. The inbox marks and sorts emergencies by this reason, not by the category.
-- Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated()` for this, never `status`, which moves on: `AppendMessage` and `SendMessageToTenant` set an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's. Messages about a maintenance case are the system's and don't change it.
-- On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox. The same goes for a bot reply that can't be sent, with the reason `reply_unavailable` instead of `llm_unavailable`. If the agent had already involved the manager, its reason is kept.
+- `handled_by` says who answers the tenant; `escalation_reason` only says why the manager was called, and stays after the inquiry is resolved. Check `Inquiry.HandledBy` to decide whether the bot answers, never the reason or `status`.
+- The manager handles an inquiry from their first reply, or once they are called to it, until it is resolved. New tenant messages are saved to it, but the bot doesn't answer them. `AppendMessage` and `SendMessageToTenant` then set it to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's. Messages about a maintenance case are the system's and don't change it.
+- If the manager replies while the agents work on a message, the bot's reply is dropped.
+- Resolving hands the inquiry back to the bot, which answers later messages in it. It stays `resolved` unless the manager is called or writes in it. An inquiry with the reason `emergency` stays with the manager even when resolved, so the process agent never gets one with that category.
+- On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox. The same goes for a bot reply that can't be sent, with the reason `reply_unavailable` instead of `llm_unavailable`. Both leave `handled_by` as it is, so the bot answers the next message, but the inquiry stays `needs_manager` until the manager replies or resolves it. If the agent had already involved the manager, its reason is kept.
 - An unknown sender gets a generic reply.
 
 ## Working with me

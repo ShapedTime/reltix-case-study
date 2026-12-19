@@ -33,6 +33,9 @@ type Inquiries interface {
 	ListByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.Inquiry, error)
 	Get(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID) (inquiry.Inquiry, error)
 	SendMessageToTenant(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error)
+	// Resolve returns errs.ErrInquiryChanged if there is a message later than
+	// lastMessageAt.
+	Resolve(ctx context.Context, managerID, inquiryID uuid.UUID, lastMessageAt time.Time) error
 	GetMaintenanceCase(ctx context.Context, tenantID, inquiryID uuid.UUID) (inquiry.MaintenanceCase, error)
 	// UpdateMaintenanceCase also tells the tenant. If only that fails, the change
 	// stays and notificationFailed is true.
@@ -47,6 +50,7 @@ func (s *Service) RegisterRoutes(r *router.Group) {
 	r.HandleFunc("GET /managers", s.allowFrontend(s.handleListManagers))
 	r.HandleFunc("GET /inquiries", s.allowFrontend(s.handleListInquiries))
 	r.HandleFunc("GET /inquiries/{id}", s.allowFrontend(s.handleGetInquiry))
+	r.HandleFunc("PATCH /inquiries/{id}", s.allowFrontend(s.handleUpdateInquiry))
 	r.HandleFunc("POST /inquiries/{id}/reply", s.allowFrontend(s.handleSendMessageToTenant))
 	r.HandleFunc("GET /maintenance-cases", s.allowFrontend(s.handleListMaintenanceCases))
 	r.HandleFunc("PATCH /maintenance-cases/{id}", s.allowFrontend(s.handleUpdateMaintenanceCase))

@@ -62,11 +62,16 @@ type Inquiries interface {
 	ListByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]inquiry.Inquiry, error)
 	// Create also escalates the inquiry if it is an emergency.
 	Create(ctx context.Context, tenantID uuid.UUID, category inquiry.Category, text string) (inquiry.Inquiry, error)
-	AppendMessage(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error)
+	Get(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID) (inquiry.Inquiry, error)
+	// AppendMessage returns the inquiry as it is now, with its messages.
+	AppendMessage(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Inquiry, error)
 	// SendMessageToTenant saves the message and sends it. If sending fails, nothing
 	// is saved.
 	SendMessageToTenant(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error)
 	Escalate(ctx context.Context, tenantID, inquiryID uuid.UUID, reason inquiry.EscalationReason) error
+	// ResolveByBot returns errs.ErrInquiryNeedsManager unless the bot alone is
+	// handling the inquiry.
+	ResolveByBot(ctx context.Context, tenantID, inquiryID uuid.UUID) error
 	UpdateCategory(ctx context.Context, tenantID, inquiryID uuid.UUID, category inquiry.Category) error
 	CreateMaintenanceCase(ctx context.Context, tenantID, inquiryID uuid.UUID, description string) (inquiry.MaintenanceCase, error)
 	GetMaintenanceCase(ctx context.Context, tenantID, inquiryID uuid.UUID) (inquiry.MaintenanceCase, error)
@@ -137,7 +142,7 @@ func (s *Service) nextMessage(tenantID uuid.UUID) (string, bool) {
 }
 
 // handleMessage saves the tenant's message to the inquiry it belongs to and
-// answers it, unless the inquiry is with the manager. An error means that the
+// answers it, unless the manager handles the inquiry. An error means that the
 // tenant didn't get the bot's answer. If the message was saved, the manager then
 // has the inquiry, unless the error says that handing it over failed too.
 func (s *Service) handleMessage(ctx context.Context, tenantID uuid.UUID, text string) error {
@@ -158,12 +163,11 @@ func (s *Service) handleMessage(ctx context.Context, tenantID uuid.UUID, text st
 
 	var inq inquiry.Inquiry
 	if match != nil {
-		inq = *match
-		msg, err := s.inquiries.AppendMessage(ctx, inquiry.AsTenant(tenantID), inq.ID, inquiry.AuthorTenant, text)
+		// The inquiry as it is now: the manager may have taken over since it was listed.
+		inq, err = s.inquiries.AppendMessage(ctx, inquiry.AsTenant(tenantID), match.ID, inquiry.AuthorTenant, text)
 		if err != nil {
 			return err
 		}
-		inq.Messages = append(inq.Messages, msg)
 	} else {
 		inq, err = s.inquiries.Create(ctx, tenantID, category, text)
 		if err != nil {
@@ -174,13 +178,23 @@ func (s *Service) handleMessage(ctx context.Context, tenantID uuid.UUID, text st
 	if sortErr != nil {
 		return s.handOver(ctx, inq, inquiry.ReasonLLMUnavailable, sortErr)
 	}
-	if inq.Escalated() {
+	if inq.HandledBy == inquiry.HandledByManager {
 		return nil
 	}
 
 	reply, err := s.respond(agentCtx, &inq)
 	if err != nil {
 		return s.handOver(ctx, inq, inquiry.ReasonLLMUnavailable, err)
+	}
+
+	current, err := s.inquiries.Get(ctx, inquiry.AsTenant(tenantID), inq.ID)
+	if err != nil {
+		return s.handOver(ctx, inq, inquiry.ReasonReplyUnavailable, err)
+	}
+	if current.HandledBy == inquiry.HandledByManager && inq.HandledBy == inquiry.HandledByBot {
+		// The manager replied while the agent was working, so they answer from now on.
+		slog.Info("dropped the bot's reply, the manager took over", "inquiry_id", inq.ID)
+		return nil
 	}
 	if _, err := s.inquiries.SendMessageToTenant(ctx, inquiry.AsTenant(tenantID), inq.ID, inquiry.AuthorBot, reply); err != nil {
 		return s.handOver(ctx, inq, inquiry.ReasonReplyUnavailable, err)
@@ -211,11 +225,13 @@ func (s *Service) sortMessage(ctx context.Context, text string, recent []inquiry
 }
 
 // handOver escalates the inquiry because the bot couldn't answer, and tells the
-// tenant that the manager will. If the agent had already involved the manager,
-// its reason is kept. It returns the cause, with any error from handing over.
+// tenant that the manager will. The bot still answers the tenant's next message. If
+// the agent had already involved the manager, they handle the inquiry, and the
+// agent's reason is kept. It returns the cause, with any error from handing over.
 func (s *Service) handOver(ctx context.Context, inq inquiry.Inquiry, reason inquiry.EscalationReason, cause error) error {
 	cause = fmt.Errorf("inquiry %s: %w", inq.Reference, cause)
-	if !inq.Escalated() {
+	// Not the escalation reason: it can be left from before the inquiry was resolved.
+	if inq.HandledBy != inquiry.HandledByManager {
 		if err := s.inquiries.Escalate(ctx, inq.TenantID, inq.ID, reason); err != nil {
 			// No holding reply: it would promise an answer from a manager who doesn't know.
 			return errors.Join(cause, err)
@@ -230,7 +246,7 @@ func (s *Service) handOver(ctx context.Context, inq inquiry.Inquiry, reason inqu
 // respond returns the process agent's reply to the inquiry's last message, which
 // must be the tenant's, after running the tools it called. An error means that
 // there is no reply to send, but tools that ran before it have taken effect. inq
-// is updated if they escalated it or changed its category.
+// is updated if they escalated it, resolved it or changed its category.
 func (s *Service) respond(ctx context.Context, inq *inquiry.Inquiry) (string, error) {
 	turn, err := s.agent.ProcessInquiry(ctx, *inq, toolsFor(inq.Category))
 	if err != nil {

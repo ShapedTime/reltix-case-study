@@ -110,7 +110,9 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
 }
 
 // rowClass highlights the inquiries that need the manager, and emergencies most.
+// Resolved ones are greyed out.
 function rowClass(inquiry: Inquiry) {
+  if (inquiry.status === 'resolved') return 'text-gray-500'
   if (inquiry.status !== 'needs_manager') return ''
   if (inquiry.escalation_reason === 'emergency') return 'bg-red-100 font-semibold text-red-900'
   return 'bg-amber-50 font-medium'

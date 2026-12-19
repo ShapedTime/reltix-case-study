@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import {
+  ConflictError,
   getInquiry,
   NotFoundError,
+  resolveInquiry,
   sendReply,
   type InquiryDetail,
   type MaintenanceCase,
@@ -35,7 +37,7 @@ const authorLabels: Record<Message['author'], string> = {
 function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: string }) {
   const [inquiry, setInquiry] = useState<InquiryDetail>()
   const [error, setError] = useState('')
-  const [changes, setChanges] = useState(0) // replies sent and cases saved here
+  const [changes, setChanges] = useState(0) // what was sent, saved and resolved here
   // The case as it was when the manager opened it, so that loading the inquiry
   // again doesn't change the form while they use it.
   const [openCase, setOpenCase] = useState<MaintenanceCase>()
@@ -86,11 +88,19 @@ function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: stri
             {inquiry.maintenance_case && (
               <CaseButton maintenanceCase={inquiry.maintenance_case} onOpen={setOpenCase} />
             )}
+            {inquiry.status !== 'resolved' && (
+              <ResolveButton
+                managerID={manager.id}
+                inquiry={inquiry}
+                onChanged={() => setChanges((count) => count + 1)}
+              />
+            )}
           </header>
           <MessageList messages={inquiry.messages} />
           <ReplyForm
             managerID={manager.id}
             inquiryID={inquiryID}
+            handledByBot={inquiry.handled_by === 'bot'}
             onSent={() => setChanges((count) => count + 1)}
           />
         </>
@@ -119,6 +129,52 @@ function CaseButton({
       Maintenance case: {caseStatusLabels[maintenanceCase.status]}
       {maintenanceCase.scheduled_for && ` · Visit on ${formatDate(maintenanceCase.scheduled_for)}`}
     </button>
+  )
+}
+
+// ResolveButton calls onChanged once the inquiry is resolved, and also if it has a
+// new message, so that the page shows it.
+function ResolveButton({
+  managerID,
+  inquiry,
+  onChanged,
+}: {
+  managerID: string
+  inquiry: InquiryDetail
+  onChanged: () => void
+}) {
+  const [resolving, setResolving] = useState(false)
+  const [error, setError] = useState('')
+
+  async function resolve() {
+    setResolving(true)
+    setError('')
+    try {
+      await resolveInquiry(managerID, inquiry)
+      onChanged()
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        setError('There is a new message. Please read it before you resolve the inquiry.')
+        onChanged()
+      } else {
+        setError('Could not resolve the inquiry. Please try again.')
+      }
+    } finally {
+      setResolving(false)
+    }
+  }
+
+  return (
+    <div className="mt-2 flex items-center gap-3">
+      <button
+        className="cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-1 hover:bg-gray-100 disabled:cursor-default disabled:opacity-50"
+        disabled={resolving}
+        onClick={resolve}
+      >
+        {resolving ? 'Resolving…' : 'Resolve'}
+      </button>
+      {error && <p className="text-red-700">{error}</p>}
+    </div>
   )
 }
 
@@ -151,7 +207,17 @@ function MessageList({ messages }: { messages: Message[] }) {
   )
 }
 
-function ReplyForm({ managerID, inquiryID, onSent }: { managerID: string; inquiryID: string; onSent: () => void }) {
+function ReplyForm({
+  managerID,
+  inquiryID,
+  handledByBot,
+  onSent,
+}: {
+  managerID: string
+  inquiryID: string
+  handledByBot: boolean
+  onSent: () => void
+}) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -185,6 +251,11 @@ function ReplyForm({ managerID, inquiryID, onSent }: { managerID: string; inquir
       />
       {text.length >= maxReplyLength && (
         <p className="text-sm text-gray-500">A reply can have at most {maxReplyLength} characters.</p>
+      )}
+      {handledByBot && (
+        <p className="text-sm text-gray-500">
+          If you reply, you take over from the bot until the inquiry is resolved.
+        </p>
       )}
       {failed && <p className="text-red-700">Could not send the message. Please try again.</p>}
       <button

@@ -28,6 +28,7 @@ type inquiryResponse struct {
 	TenantName       string                   `json:"tenant_name"`
 	Category         inquiry.Category         `json:"category"` // empty when not categorized
 	Status           inquiry.Status           `json:"status"`
+	HandledBy        inquiry.Handler          `json:"handled_by"`
 	EscalationReason inquiry.EscalationReason `json:"escalation_reason"` // empty if never escalated
 	CreatedAt        time.Time                `json:"created_at"`
 	LastMessageAt    time.Time                `json:"last_message_at"`
@@ -44,6 +45,11 @@ type messageResponse struct {
 	Author    inquiry.Author `json:"author"`
 	Body      string         `json:"body"`
 	CreatedAt time.Time      `json:"created_at"`
+}
+
+type updateInquiryRequest struct {
+	Status        inquiry.Status `json:"status"`
+	LastMessageAt time.Time      `json:"last_message_at"` // as the manager has seen it
 }
 
 type replyRequest struct {
@@ -143,6 +149,50 @@ func (s *Service) handleGetInquiry(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// handleUpdateInquiry resolves an inquiry, the only change a manager can make to
+// it directly. It refuses if there is a message that the manager hasn't seen.
+func (s *Service) handleUpdateInquiry(w http.ResponseWriter, r *http.Request) {
+	managerID, ok := identifyManager(r)
+	if !ok {
+		http.Error(w, managerIDHeader+" must be a manager id", http.StatusUnauthorized)
+		return
+	}
+	inquiryID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, errs.ErrInquiryNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	var req updateInquiryRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if req.Status != inquiry.StatusResolved {
+		http.Error(w, "status must be resolved", http.StatusBadRequest)
+		return
+	}
+	if req.LastMessageAt.IsZero() {
+		http.Error(w, "last_message_at is required", http.StatusBadRequest)
+		return
+	}
+
+	err = s.inquiries.Resolve(r.Context(), managerID, inquiryID, req.LastMessageAt)
+	if errors.Is(err, errs.ErrInquiryNotFound) {
+		http.Error(w, errs.ErrInquiryNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	if errors.Is(err, errs.ErrInquiryChanged) {
+		http.Error(w, errs.ErrInquiryChanged.Error(), http.StatusConflict)
+		return
+	}
+	if err != nil {
+		slog.Error("resolve inquiry", "inquiry_id", inquiryID, "err", err)
+		http.Error(w, "failed to resolve the inquiry", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSendMessageToTenant sends the manager's reply to the tenant and returns
 // the saved message. If it fails, nothing was saved, so the manager can try again.
 func (s *Service) handleSendMessageToTenant(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +266,7 @@ func newInquiryResponse(inq inquiry.Inquiry, tenantName string) inquiryResponse 
 		TenantName:       tenantName,
 		Category:         inq.Category,
 		Status:           inq.Status,
+		HandledBy:        inq.HandledBy,
 		EscalationReason: inq.EscalationReason,
 		CreatedAt:        inq.CreatedAt,
 		LastMessageAt:    inq.LastMessageAt,

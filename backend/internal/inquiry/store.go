@@ -22,7 +22,7 @@ func (db store) insertInquiry(ctx context.Context, tenantID uuid.UUID, category 
 		INSERT INTO inquiry.inquiries (tenant_id, category)
 		VALUES ($1, NULLIF($2, ''))
 		RETURNING id, reference, tenant_id, COALESCE(category, '') AS category,
-		          status, COALESCE(escalation_reason, '') AS escalation_reason,
+		          status, handled_by, COALESCE(escalation_reason, '') AS escalation_reason,
 		          created_at, last_message_at`,
 		tenantID, category)
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Inquiry])
@@ -40,20 +40,25 @@ func (db store) insertMessage(ctx context.Context, inquiryID, tenantID uuid.UUID
 }
 
 // touchInquiry updates the inquiry for a new message by the author and returns
-// its tenant. It sets last_message_at to now. If the inquiry was escalated, a
-// manager's message also sets waiting_on_tenant and the tenant's needs_manager.
-// It returns errs.ErrInquiryNotFound if the inquiry is not within the scope.
+// its tenant. It sets last_message_at to now. A manager's message makes the manager
+// handle the inquiry and sets waiting_on_tenant. From then on, the tenant's set
+// needs_manager. It returns errs.ErrInquiryNotFound if the inquiry is not within the
+// scope.
 //
 // now() is when the transaction started. A later last_message_at means that
 // another message was saved since, while this one was being sent. It is kept, and
-// so is the status, or the manager would miss a message from the tenant.
+// the manager must not miss it: if the bot handled the inquiry until now, the
+// status becomes needs_manager. Otherwise, the other message has already set it.
 func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author) (uuid.UUID, error) {
 	var tenantID uuid.UUID
 	var err error
 	if scope.isManager() {
 		err = db.tx.QueryRow(ctx, `
 			UPDATE inquiry.inquiries
-			SET status = CASE WHEN escalation_reason IS NOT NULL AND last_message_at <= now() THEN 'waiting_on_tenant' ELSE status END,
+			SET status = CASE WHEN last_message_at <= now() THEN 'waiting_on_tenant'
+			                  WHEN handled_by = 'bot' THEN 'needs_manager'
+			                  ELSE status END,
+			    handled_by = 'manager',
 			    last_message_at = GREATEST(last_message_at, now()), updated_at = now()
 			WHERE id = $1
 			  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
@@ -62,7 +67,7 @@ func (db store) touchInquiry(ctx context.Context, scope Scope, inquiryID uuid.UU
 	} else {
 		err = db.tx.QueryRow(ctx, `
 			UPDATE inquiry.inquiries
-			SET status = CASE WHEN escalation_reason IS NOT NULL AND $3 = 'tenant' THEN 'needs_manager' ELSE status END,
+			SET status = CASE WHEN handled_by = 'manager' AND $3 = 'tenant' THEN 'needs_manager' ELSE status END,
 			    last_message_at = GREATEST(last_message_at, now()), updated_at = now()
 			WHERE id = $1
 			  AND tenant_id = $2
@@ -82,7 +87,7 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 	if scope.isManager() {
 		rows, _ = db.tx.Query(ctx, `
 			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-			       i.status, COALESCE(i.escalation_reason, '') AS escalation_reason,
+			       i.status, i.handled_by, COALESCE(i.escalation_reason, '') AS escalation_reason,
 			       i.created_at, i.last_message_at,
 			       m.id         AS message_id,
 			       m.author     AS message_author,
@@ -97,7 +102,7 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 	} else {
 		rows, _ = db.tx.Query(ctx, `
 			SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-			       i.status, COALESCE(i.escalation_reason, '') AS escalation_reason,
+			       i.status, i.handled_by, COALESCE(i.escalation_reason, '') AS escalation_reason,
 			       i.created_at, i.last_message_at,
 			       m.id         AS message_id,
 			       m.author     AS message_author,
@@ -122,17 +127,18 @@ func (db store) selectInquiry(ctx context.Context, scope Scope, inquiryID uuid.U
 
 // selectInquiriesByManager returns the inquiries of the manager's tenants,
 // without messages: those that need the manager first, emergencies before others,
-// then by latest message.
+// and resolved ones last. Within these, they are sorted by latest message.
 func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
 	rows, _ := db.tx.Query(ctx, `
 		SELECT id, reference, tenant_id, COALESCE(category, '') AS category,
-		       status, COALESCE(escalation_reason, '') AS escalation_reason,
+		       status, handled_by, COALESCE(escalation_reason, '') AS escalation_reason,
 		       created_at, last_message_at
 		FROM inquiry.inquiries
 		WHERE tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
 		ORDER BY (status = 'needs_manager') DESC,
 		         -- An emergency that the manager has answered is sorted like the rest.
 		         (status = 'needs_manager' AND escalation_reason IS NOT DISTINCT FROM 'emergency') DESC,
+		         (status = 'resolved'),
 		         last_message_at DESC`,
 		managerID)
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Inquiry])
@@ -144,7 +150,7 @@ func (db store) selectInquiriesByManager(ctx context.Context, managerID uuid.UUI
 func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID, limit int) ([]Inquiry, error) {
 	rows, _ := db.tx.Query(ctx, `
 		SELECT i.id, i.reference, i.tenant_id, COALESCE(i.category, '') AS category,
-		       i.status, COALESCE(i.escalation_reason, '') AS escalation_reason,
+		       i.status, i.handled_by, COALESCE(i.escalation_reason, '') AS escalation_reason,
 		       i.created_at, i.last_message_at,
 		       m.id         AS message_id,
 		       m.author     AS message_author,
@@ -165,13 +171,15 @@ func (db store) selectInquiriesByTenant(ctx context.Context, tenantID uuid.UUID,
 }
 
 // escalateInquiry sets the inquiry's status to needs_manager and its reason, but
-// an emergency stays one. It returns errs.ErrInquiryNotFound if the inquiry is
-// not the tenant's.
+// an emergency stays one. The manager then handles it, unless the bot only failed
+// to answer: it can answer the next message. It returns errs.ErrInquiryNotFound if
+// the inquiry is not the tenant's.
 func (db store) escalateInquiry(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
 	tag, err := db.tx.Exec(ctx, `
 		UPDATE inquiry.inquiries
 		SET status = 'needs_manager',
 		    escalation_reason = CASE WHEN escalation_reason = 'emergency' THEN 'emergency' ELSE $3 END,
+		    handled_by = CASE WHEN $3 IN ('llm_unavailable', 'reply_unavailable') THEN handled_by ELSE 'manager' END,
 		    updated_at = now()
 		WHERE id = $1
 		  AND tenant_id = $2`,
@@ -183,6 +191,71 @@ func (db store) escalateInquiry(ctx context.Context, tenantID, inquiryID uuid.UU
 		return errs.ErrInquiryNotFound
 	}
 	return nil
+}
+
+// resolveByManager resolves an inquiry of the manager's tenants, whatever its
+// status, and hands it back to the bot unless it was an emergency. It returns
+// errs.ErrInquiryChanged if the latest message is not from lastMessageAt, and
+// errs.ErrInquiryNotFound if the inquiry is not the manager's.
+func (db store) resolveByManager(ctx context.Context, managerID, inquiryID uuid.UUID, lastMessageAt time.Time) error {
+	tag, err := db.tx.Exec(ctx, `
+		UPDATE inquiry.inquiries
+		SET status = 'resolved', resolved_at = now(),
+		    handled_by = CASE WHEN escalation_reason = 'emergency' THEN 'manager' ELSE 'bot' END,
+		    updated_at = now()
+		WHERE id = $1
+		  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
+		  AND last_message_at = $3`,
+		inquiryID, managerID, lastMessageAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := db.selectInquiry(ctx, AsManager(managerID), inquiryID); err != nil {
+			return err
+		}
+		return errs.ErrInquiryChanged
+	}
+	return nil
+}
+
+// resolveByBot resolves the tenant's inquiry. It returns
+// errs.ErrInquiryNeedsManager if the bot isn't the only one handling it, and
+// errs.ErrInquiryNotFound if the inquiry is not the tenant's.
+func (db store) resolveByBot(ctx context.Context, tenantID, inquiryID uuid.UUID) error {
+	tag, err := db.tx.Exec(ctx, `
+		UPDATE inquiry.inquiries
+		SET status = 'resolved', resolved_at = now(), updated_at = now()
+		WHERE id = $1
+		  AND tenant_id = $2
+		  AND status = 'bot_handling'`,
+		inquiryID, tenantID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := db.selectInquiry(ctx, AsTenant(tenantID), inquiryID); err != nil {
+			return err
+		}
+		return errs.ErrInquiryNeedsManager
+	}
+	return nil
+}
+
+// resolveByClosedCase resolves the inquiry that the tenant's closed case belongs
+// to, and hands it back to the bot unless it was an emergency. It does nothing if
+// the tenant still waits for the manager's answer.
+func (db store) resolveByClosedCase(ctx context.Context, tenantID, caseID uuid.UUID) error {
+	_, err := db.tx.Exec(ctx, `
+		UPDATE inquiry.inquiries
+		SET status = 'resolved', resolved_at = now(),
+		    handled_by = CASE WHEN escalation_reason = 'emergency' THEN 'manager' ELSE 'bot' END,
+		    updated_at = now()
+		WHERE maintenance_case_id = $1
+		  AND tenant_id = $2
+		  AND status IN ('bot_handling', 'waiting_on_tenant')`,
+		caseID, tenantID)
+	return err
 }
 
 // updateCategory sets the inquiry's category. It returns errs.ErrInquiryNotFound

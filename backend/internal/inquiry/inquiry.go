@@ -98,6 +98,7 @@ func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, category Categ
 				return err
 			}
 			inq.Status = StatusNeedsManager
+			inq.HandledBy = HandledByManager
 			inq.EscalationReason = ReasonEmergency
 		}
 		return nil
@@ -108,28 +109,32 @@ func (s *Service) Create(ctx context.Context, tenantID uuid.UUID, category Categ
 	return inq, nil
 }
 
-// AppendMessage adds a message to an inquiry within the scope. If the inquiry was
-// escalated, its status follows the conversation: a manager's message sets
-// waiting_on_tenant, the tenant's sets needs_manager.
-func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author, body string) (Message, error) {
-	var msg Message
+// AppendMessage adds a message to an inquiry within the scope and returns the
+// inquiry as it is now, with its messages. A manager's message makes the manager
+// handle the inquiry instead of the bot. Its status then follows the conversation:
+// a manager's message sets waiting_on_tenant, the tenant's sets needs_manager.
+func (s *Service) AppendMessage(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author, body string) (Inquiry, error) {
+	var inq Inquiry
 	err := s.withScope(ctx, scope, func(db store) error {
 		tenantID, err := db.touchInquiry(ctx, scope, inquiryID, author)
 		if err != nil {
 			return err
 		}
-		msg, err = db.insertMessage(ctx, inquiryID, tenantID, direction(author), author, body)
+		if _, err := db.insertMessage(ctx, inquiryID, tenantID, direction(author), author, body); err != nil {
+			return err
+		}
+		inq, err = db.selectInquiry(ctx, scope, inquiryID)
 		return err
 	})
 	if err != nil {
-		return Message{}, fmt.Errorf("append message: %w", err)
+		return Inquiry{}, fmt.Errorf("append message: %w", err)
 	}
-	return msg, nil
+	return inq, nil
 }
 
 // SendMessageToTenant adds a message to an inquiry within the scope and sends it
-// to the tenant. If sending fails, nothing is saved. The inquiry's status changes
-// as in AppendMessage.
+// to the tenant. If sending fails, nothing is saved. The inquiry's handler and
+// status change as in AppendMessage.
 func (s *Service) SendMessageToTenant(ctx context.Context, scope Scope, inquiryID uuid.UUID, author Author, body string) (Message, error) {
 	var msg Message
 	err := s.withScope(ctx, scope, func(db store) error {
@@ -170,8 +175,8 @@ func (s *Service) Get(ctx context.Context, scope Scope, inquiryID uuid.UUID) (In
 }
 
 // ListByManager returns the inquiries of the manager's tenants: those that need
-// the manager first, emergencies before others, then by latest message. Messages
-// are not loaded.
+// the manager first, emergencies before others, and resolved ones last. Within
+// these, they are sorted by latest message. Messages are not loaded.
 func (s *Service) ListByManager(ctx context.Context, managerID uuid.UUID) ([]Inquiry, error) {
 	var inqs []Inquiry
 	err := s.withScope(ctx, AsManager(managerID), func(db store) error {
@@ -200,15 +205,42 @@ func (s *Service) ListByTenant(ctx context.Context, tenantID uuid.UUID, limit in
 	return inqs, nil
 }
 
-// Escalate hands the tenant's inquiry to the manager. It stays Escalated for
-// good, whatever its status is later. If it already was an emergency, it keeps
-// that reason.
+// Escalate calls the manager to the tenant's inquiry. They then handle it until it
+// is resolved. Only with ReasonLLMUnavailable and ReasonReplyUnavailable, the
+// handler stays the same, so that the bot answers the next message if it can. An
+// emergency keeps that reason.
 func (s *Service) Escalate(ctx context.Context, tenantID, inquiryID uuid.UUID, reason EscalationReason) error {
 	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
 		return db.escalateInquiry(ctx, tenantID, inquiryID, reason)
 	})
 	if err != nil {
 		return fmt.Errorf("escalate inquiry: %w", err)
+	}
+	return nil
+}
+
+// Resolve closes an inquiry of the manager's tenants. The bot then handles it
+// again, except for an emergency, which stays with the manager. lastMessageAt is
+// the LastMessageAt that the manager has seen: if there is a later message, Resolve
+// returns errs.ErrInquiryChanged, so that they don't miss it.
+func (s *Service) Resolve(ctx context.Context, managerID, inquiryID uuid.UUID, lastMessageAt time.Time) error {
+	err := s.withScope(ctx, AsManager(managerID), func(db store) error {
+		return db.resolveByManager(ctx, managerID, inquiryID, lastMessageAt)
+	})
+	if err != nil {
+		return fmt.Errorf("resolve inquiry: %w", err)
+	}
+	return nil
+}
+
+// ResolveByBot closes the tenant's inquiry. It returns
+// errs.ErrInquiryNeedsManager unless the bot alone is handling it.
+func (s *Service) ResolveByBot(ctx context.Context, tenantID, inquiryID uuid.UUID) error {
+	err := s.withScope(ctx, AsTenant(tenantID), func(db store) error {
+		return db.resolveByBot(ctx, tenantID, inquiryID)
+	})
+	if err != nil {
+		return fmt.Errorf("resolve inquiry: %w", err)
 	}
 	return nil
 }
@@ -273,8 +305,10 @@ func (s *Service) GetMaintenanceCase(ctx context.Context, tenantID, inquiryID uu
 
 // UpdateMaintenanceCase sets the status of a case of the manager's tenants, with
 // the date of the visit if it is scheduled, and tells the tenant. The change stays
-// if the tenant can't be told; notificationFailed is then true. It returns
-// errs.ErrMaintenanceCaseNotFound if the case is not one of the manager's.
+// if the tenant can't be told; notificationFailed is then true. Once the tenant
+// knows that the case is closed, its inquiry is resolved, unless it needs the
+// manager. It returns errs.ErrMaintenanceCaseNotFound if the case is not one of the
+// manager's.
 func (s *Service) UpdateMaintenanceCase(ctx context.Context, managerID, caseID uuid.UUID, status CaseStatus, scheduledFor *time.Time) (mc MaintenanceCase, notificationFailed bool, err error) {
 	mc, err = s.ExternalPlatformStub.UpdateMaintenanceCase(ctx, managerID, caseID, status, scheduledFor)
 	if err != nil {
@@ -283,6 +317,16 @@ func (s *Service) UpdateMaintenanceCase(ctx context.Context, managerID, caseID u
 	if err := s.notifyCaseUpdate(ctx, mc); err != nil {
 		slog.Error("notify tenant of case update", "case_id", mc.ID, "err", err)
 		return mc, true, nil
+	}
+
+	if mc.Status == CaseCancelled || mc.Status == CaseDone {
+		err := s.withScope(ctx, AsTenant(mc.TenantID), func(db store) error {
+			return db.resolveByClosedCase(ctx, mc.TenantID, mc.ID)
+		})
+		if err != nil {
+			// The case is saved and the tenant knows. The manager can still resolve it.
+			slog.Error("resolve the closed case's inquiry", "case_id", mc.ID, "err", err)
+		}
 	}
 	return mc, false, nil
 }
@@ -319,8 +363,8 @@ func (s *Service) notifyCaseUpdate(ctx context.Context, mc MaintenanceCase) erro
 	default:
 		return fmt.Errorf("no message for status %q", mc.Status)
 	}
-	// Not as the manager: that would count as their answer and set an escalated
-	// inquiry to waiting_on_tenant.
+	// Not as the manager: that would count as their answer, so they would take over
+	// from the bot.
 	_, err = s.SendMessageToTenant(ctx, AsTenant(mc.TenantID), inquiryID, AuthorSystem, text)
 	return err
 }

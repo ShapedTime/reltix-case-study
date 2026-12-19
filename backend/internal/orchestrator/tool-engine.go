@@ -21,6 +21,7 @@ const (
 	toolUpdateCategory        = "update_category"
 	toolCreateMaintenanceCase = "create_maintenance_case"
 	toolCheckMaintenanceCase  = "check_maintenance_case"
+	toolResolveInquiry        = "resolve_inquiry"
 )
 
 // replyWithAction asks for the tenant's reply next to an action, which saves
@@ -81,6 +82,13 @@ var (
 			"A closed case can still have the date of its last visit. " +
 			"Use it before you say anything about the progress or date of a repair, because both can change at any time.",
 	}
+
+	resolveInquiryTool = llm.Tool{
+		Name: toolResolveInquiry,
+		Description: "Closes this inquiry. " +
+			"Use it only when the tenant has said that nothing is left to do: their question is answered, the problem is gone or they no longer need help." +
+			replyWithAction,
+	}
 )
 
 // toolsFor returns the tools the process agent can call for an inquiry of the
@@ -88,11 +96,11 @@ var (
 func toolsFor(category inquiry.Category) []llm.Tool {
 	switch category {
 	case inquiry.CategoryRepair:
-		return []llm.Tool{involveManagerTool, createMaintenanceCaseTool, checkMaintenanceCaseTool}
+		return []llm.Tool{involveManagerTool, resolveInquiryTool, createMaintenanceCaseTool, checkMaintenanceCaseTool}
 	case inquiry.CategoryGeneralInfo:
-		return []llm.Tool{involveManagerTool}
+		return []llm.Tool{involveManagerTool, resolveInquiryTool}
 	default: // no category yet
-		return []llm.Tool{involveManagerTool, updateCategoryTool}
+		return []llm.Tool{involveManagerTool, resolveInquiryTool, updateCategoryTool}
 	}
 }
 
@@ -105,8 +113,8 @@ func NewToolEngine(inquiries Inquiries) *ToolEngine {
 	return &ToolEngine{inquiries: inquiries}
 }
 
-// Run runs the call for the inquiry, and updates inq if the call escalates it or
-// changes its category. The tenant and the inquiry come only from inq, never from
+// Run runs the call for the inquiry, and updates inq if the call escalates it,
+// resolves it or changes its category. The tenant and the inquiry come only from inq, never from
 // the call. needsReply is true if the model must be asked again before the tenant
 // gets an answer: after lookups, a new category, and calls it got wrong. An error
 // means that the tool failed on our side.
@@ -125,6 +133,8 @@ func (e *ToolEngine) Run(ctx context.Context, inq *inquiry.Inquiry, call llm.Too
 		return e.createMaintenanceCase(ctx, inq, call)
 	case toolCheckMaintenanceCase:
 		return e.checkMaintenanceCase(ctx, inq, call)
+	case toolResolveInquiry:
+		return e.resolveInquiry(ctx, inq, call)
 	}
 	return llm.ToolResult{}, false, fmt.Errorf("tool %s is not implemented", call.Name)
 }
@@ -146,6 +156,7 @@ func (e *ToolEngine) involveManager(ctx context.Context, inq *inquiry.Inquiry, c
 		return llm.ToolResult{}, false, fmt.Errorf("%s: %w", call.Name, err)
 	}
 	inq.Status = inquiry.StatusNeedsManager
+	inq.HandledBy = inquiry.HandledByManager
 	inq.EscalationReason = args.Reason
 	return llm.ToolResult{CallID: call.ID, Content: "The property manager has been asked to take over."}, false, nil
 }
@@ -217,6 +228,33 @@ func (e *ToolEngine) checkMaintenanceCase(ctx context.Context, inq *inquiry.Inqu
 		return llm.ToolResult{}, false, fmt.Errorf("%s: encode result: %w", call.Name, err)
 	}
 	return llm.ToolResult{CallID: call.ID, Content: string(content)}, true, nil
+}
+
+// resolveInquiry rejects the call while there is still work to do, for whoever
+// visits the tenant or for the manager.
+func (e *ToolEngine) resolveInquiry(ctx context.Context, inq *inquiry.Inquiry, call llm.ToolCall) (llm.ToolResult, bool, error) {
+	if inq.Status == inquiry.StatusResolved {
+		return llm.ToolResult{CallID: call.ID, Content: "The inquiry is already resolved."}, false, nil
+	}
+
+	mc, err := e.inquiries.GetMaintenanceCase(ctx, inq.TenantID, inq.ID)
+	if err != nil && !errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
+		return llm.ToolResult{}, false, fmt.Errorf("%s: %w", call.Name, err)
+	}
+	if err == nil && (mc.Status == inquiry.CaseOpen || mc.Status == inquiry.CaseScheduled) {
+		return rejected(call, "The maintenance case is still "+string(mc.Status)+", so the inquiry stays open. "+
+			"If the tenant no longer needs the repair, involve the property manager, who can cancel it.")
+	}
+
+	err = e.inquiries.ResolveByBot(ctx, inq.TenantID, inq.ID)
+	if errors.Is(err, errs.ErrInquiryNeedsManager) {
+		return rejected(call, "The property manager still has to look at this inquiry, so only they can close it. Just answer the tenant.")
+	}
+	if err != nil {
+		return llm.ToolResult{}, false, fmt.Errorf("%s: %w", call.Name, err)
+	}
+	inq.Status = inquiry.StatusResolved
+	return llm.ToolResult{CallID: call.ID, Content: "The inquiry is resolved."}, false, nil
 }
 
 // rejected tells the model what is wrong with its call, so it can correct it.

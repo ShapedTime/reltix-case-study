@@ -19,7 +19,7 @@ var promptTemplates = template.Must(template.ParseFS(promptFiles, "prompts/*.md"
 var promptData = struct {
 	NoMatch, NoCategory            string
 	Repair, GeneralInfo, Emergency inquiry.Category
-	NeedsManager                   inquiry.Status
+	NeedsManager, Resolved         inquiry.Status
 }{
 	NoMatch:      noMatch,
 	NoCategory:   noCategory,
@@ -27,6 +27,7 @@ var promptData = struct {
 	GeneralInfo:  inquiry.CategoryGeneralInfo,
 	Emergency:    inquiry.CategoryEmergency,
 	NeedsManager: inquiry.StatusNeedsManager,
+	Resolved:     inquiry.StatusResolved,
 }
 
 // renderPrompt returns the prompt in prompts/ with its placeholders and the files

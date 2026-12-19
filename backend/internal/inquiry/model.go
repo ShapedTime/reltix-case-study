@@ -22,7 +22,15 @@ const (
 	StatusResolved        Status = "resolved"
 )
 
-// EscalationReason is why an inquiry needs a manager.
+// Handler is who answers the tenant in an inquiry.
+type Handler string
+
+const (
+	HandledByBot     Handler = "bot"
+	HandledByManager Handler = "manager"
+)
+
+// EscalationReason is why the manager was called to an inquiry.
 type EscalationReason string
 
 const (
@@ -48,16 +56,11 @@ type Inquiry struct {
 	TenantID         uuid.UUID        `db:"tenant_id"`
 	Category         Category         `db:"category"` // empty when no category fits or the LLM failed
 	Status           Status           `db:"status"`
-	EscalationReason EscalationReason `db:"escalation_reason"` // empty if never escalated
+	HandledBy        Handler          `db:"handled_by"`
+	EscalationReason EscalationReason `db:"escalation_reason"` // empty if never escalated; kept when resolved
 	CreatedAt        time.Time        `db:"created_at"`
 	LastMessageAt    time.Time        `db:"last_message_at"`
 	Messages         []Message        `db:"-"` // oldest first; not loaded by ListByManager
-}
-
-// Escalated reports whether the inquiry was ever handed to the manager, who then
-// answers instead of the bot.
-func (i Inquiry) Escalated() bool {
-	return i.EscalationReason != ""
 }
 
 type Message struct {

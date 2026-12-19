@@ -29,6 +29,7 @@ var (
 		TenantID:         tenantID,
 		Category:         inquiry.CategoryRepair,
 		Status:           inquiry.StatusNeedsManager,
+		HandledBy:        inquiry.HandledByManager,
 		EscalationReason: inquiry.ReasonTenantAsked,
 		CreatedAt:        createdAt,
 		LastMessageAt:    createdAt.Add(time.Minute),
@@ -119,6 +120,20 @@ func (f fakeInquiries) Get(_ context.Context, scope inquiry.Scope, id uuid.UUID)
 	return tapInquiry, nil
 }
 
+// Resolve only accepts the time of tapInquiry's latest message.
+func (f fakeInquiries) Resolve(_ context.Context, manager, id uuid.UUID, lastMessageAt time.Time) error {
+	if f.err != nil {
+		return f.err
+	}
+	if manager != managerID || id != inquiryID {
+		return fmt.Errorf("resolve inquiry: %w", errs.ErrInquiryNotFound)
+	}
+	if !lastMessageAt.Equal(tapInquiry.LastMessageAt) {
+		return fmt.Errorf("resolve inquiry: %w", errs.ErrInquiryChanged)
+	}
+	return nil
+}
+
 // SendMessageToTenant returns the message as saved. Like the real one, it fails if
 // the context is cancelled.
 func (f fakeInquiries) SendMessageToTenant(ctx context.Context, scope inquiry.Scope, id uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error) {
@@ -142,10 +157,12 @@ func TestInbox(t *testing.T) {
 
 		fields = `"id":"c0000000-0000-4000-8000-000000000001","reference":"R-26-1000",` +
 			`"tenant_id":"b0000000-0000-4000-8000-000000000001","tenant_name":"Anna Schmidt",` +
-			`"category":"repair","status":"needs_manager","escalation_reason":"tenant_asked",` +
+			`"category":"repair","status":"needs_manager","handled_by":"manager","escalation_reason":"tenant_asked",` +
 			`"created_at":"2026-12-18T09:00:00Z","last_message_at":"2026-12-18T09:01:00Z"`
 		messages = `[{"id":"d0000000-0000-4000-8000-000000000001","author":"tenant",` +
 			`"body":"kitchen tap is leaking","created_at":"2026-12-18T09:00:00Z"}]`
+
+		resolve = `{"status":"resolved","last_message_at":"2026-12-18T09:01:00Z"}`
 
 		replyBody = `{"text":"I'll send someone"}`
 		replied   = `{"id":"d0000000-0000-4000-8000-000000000001","author":"manager",` +
@@ -193,6 +210,16 @@ func TestInbox(t *testing.T) {
 		{name: "get fails", target: detail, manager: mia, inquiries: fakeInquiries{err: down}, want: http.StatusInternalServerError, wantBody: "failed to get inquiry"},
 		{name: "get tenant names fail", target: detail, manager: mia, platform: fakePlatform{tenantsErr: down}, want: http.StatusInternalServerError, wantBody: "failed to get inquiry"},
 		{name: "get is read-only", method: http.MethodDelete, target: detail, manager: mia, want: http.StatusMethodNotAllowed},
+
+		{name: "resolve", method: http.MethodPatch, target: detail, manager: mia, body: resolve, want: http.StatusNoContent},
+		{name: "resolve with a new message", method: http.MethodPatch, target: detail, manager: mia, body: `{"status":"resolved","last_message_at":"2026-12-18T09:00:00Z"}`, want: http.StatusConflict, wantBody: "the inquiry has a new message"},
+		{name: "resolve without the latest message", method: http.MethodPatch, target: detail, manager: mia, body: `{"status":"resolved"}`, want: http.StatusBadRequest, wantBody: "last_message_at is required"},
+		{name: "set another status", method: http.MethodPatch, target: detail, manager: mia, body: `{"status":"bot_handling","last_message_at":"2026-12-18T09:01:00Z"}`, want: http.StatusBadRequest, wantBody: "status must be resolved"},
+		{name: "resolve with malformed JSON", method: http.MethodPatch, target: detail, manager: mia, body: `{"status":`, want: http.StatusBadRequest, wantBody: "invalid JSON body"},
+		{name: "resolve as another manager", method: http.MethodPatch, target: detail, manager: other, body: resolve, want: http.StatusNotFound, wantBody: "inquiry not found"},
+		{name: "resolve malformed id", method: http.MethodPatch, target: inquiries + "/1", manager: mia, body: resolve, want: http.StatusNotFound, wantBody: "inquiry not found"},
+		{name: "resolve without manager", method: http.MethodPatch, target: detail, body: resolve, want: http.StatusUnauthorized},
+		{name: "resolve fails", method: http.MethodPatch, target: detail, manager: mia, body: resolve, inquiries: fakeInquiries{err: down}, want: http.StatusInternalServerError, wantBody: "failed to resolve the inquiry"},
 
 		{name: "reply", method: http.MethodPost, target: reply, manager: mia, body: replyBody, want: http.StatusOK, wantBody: replied},
 		{name: "reply as another manager", method: http.MethodPost, target: reply, manager: other, body: replyBody, want: http.StatusNotFound, wantBody: "inquiry not found"},

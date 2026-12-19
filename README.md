@@ -2,11 +2,13 @@
 
 A tenant reports a repair to a Telegram bot and asks for its status; a property manager works the inquiry in a web inbox.
 
-**Status:** the repair flow works end to end. The server receives a tenant's message from a Telegram bot or the development endpoint, matches it to one of the tenant's 5 latest inquiries or opens a new one, and answers it. The bot asks for missing details, opens a maintenance case, tells the tenant its status, answers general questions about the building, and hands everything else to the property manager. If the LLM fails, the tenant gets a holding reply and the manager gets the inquiry. Unknown senders get a generic reply.
+**Status:** the repair flow works end to end. The server receives a tenant's message from a Telegram bot or the development endpoint, matches it to one of the tenant's 5 latest inquiries or opens a new one, and answers it. The bot asks for missing details, opens a maintenance case, tells the tenant its status, answers general questions about the building, and hands everything else to the property manager. If the LLM fails, the tenant gets a holding reply and the manager gets the inquiry; the bot answers the next message again. Unknown senders get a generic reply.
 
 In an emergency, the tenant gets fixed safety advice and the manager gets the inquiry. Messages with clear keywords, such as "smell gas", are handled at once, without the LLM. The categorizer catches others that start a new inquiry, and in an existing one the bot alerts the manager and answers by itself. The keywords are in `backend/internal/orchestrator/emergency.go`.
 
-In the web inbox, a manager picks who they are, sees their tenants' inquiries and why each was sent to them, and replies. Emergencies that need them are on top, then the others that need them. The inbox updates by itself. They also see the maintenance cases, schedule a visit, and mark a case as cancelled or done. The tenant gets a message about each of these, except for a visit in the past.
+In the web inbox, a manager picks who they are, sees their tenants' inquiries and why each was sent to them, and replies. From their first reply, they answer instead of the bot until the inquiry is resolved. Emergencies that need them are on top, then the others that need them; resolved ones are last. The inbox updates by itself. They also see the maintenance cases, schedule a visit, and mark a case as cancelled or done. The tenant gets a message about each of these, except for a visit in the past.
+
+An inquiry is resolved when the manager clicks Resolve, when its case is closed, or when the tenant tells the bot that nothing is left to do. The bot answers later messages in it, such as a thank-you, and calls the manager if the tenant still needs help. Resolved emergencies stay with the manager.
 
 Messages wait in memory while they are handled, so those in progress are lost if the server stops.
 
@@ -76,6 +78,13 @@ Reply to the tenant as the manager. Without a Telegram bot token, the reply is o
 ```sh
 curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries/<id>/reply \
   -d '{"text": "Someone will come by tomorrow morning."}'
+```
+
+Resolve an inquiry. `last_message_at` is the value from the inquiry as you last read it; if there is a newer message, the answer is 409:
+
+```sh
+curl -i -X PATCH -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries/<id> \
+  -d '{"status": "resolved", "last_message_at": "<last_message_at>"}'
 ```
 
 List the maintenance cases and schedule a visit. The other statuses are `cancelled` and `done`, both without a date; a case can't go back to `open`. If the message to the tenant can't be sent, the change is still saved and `notification_failed` is true:

@@ -20,9 +20,11 @@ import (
 type fakeInquiries struct {
 	Inquiries // nil: tools don't use the other methods
 
-	mc     inquiry.MaintenanceCase
-	err    error
-	writes []write
+	mc         inquiry.MaintenanceCase
+	err        error
+	caseErr    error // only for reading the case
+	resolveErr error
+	writes     []write
 }
 
 type write struct {
@@ -50,7 +52,12 @@ func (f *fakeInquiries) GetMaintenanceCase(_ context.Context, tenantID, inquiryI
 	if tenantID != testInquiry.TenantID || inquiryID != testInquiry.ID {
 		return inquiry.MaintenanceCase{}, errors.New("asked for another inquiry's case")
 	}
-	return f.mc, f.err
+	return f.mc, errors.Join(f.err, f.caseErr)
+}
+
+func (f *fakeInquiries) ResolveByBot(_ context.Context, tenantID, inquiryID uuid.UUID) error {
+	f.writes = append(f.writes, write{toolResolveInquiry, tenantID, inquiryID, ""})
+	return errors.Join(f.err, f.resolveErr)
 }
 
 var testInquiry = inquiry.Inquiry{
@@ -59,6 +66,7 @@ var testInquiry = inquiry.Inquiry{
 	Reference: "R-24-0193",
 	Category:  inquiry.CategoryRepair,
 	Status:    inquiry.StatusBotHandling,
+	HandledBy: inquiry.HandledByBot,
 }
 
 func call(tool, arguments string) llm.ToolCall {
@@ -161,8 +169,54 @@ func TestToolEngineInvolveManagerUpdatesInquiry(t *testing.T) {
 	if _, _, err := NewToolEngine(&fakeInquiries{}).Run(t.Context(), &inq, call(toolInvolveManager, `{"reason": "emergency"}`)); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if inq.Status != inquiry.StatusNeedsManager || inq.EscalationReason != inquiry.ReasonEmergency {
-		t.Errorf("status, escalation reason = %q, %q, want needs_manager, emergency", inq.Status, inq.EscalationReason)
+	if inq.Status != inquiry.StatusNeedsManager || inq.HandledBy != inquiry.HandledByManager || inq.EscalationReason != inquiry.ReasonEmergency {
+		t.Errorf("status, handler, escalation reason = %q, %q, %q, want needs_manager, manager, emergency", inq.Status, inq.HandledBy, inq.EscalationReason)
+	}
+}
+
+func TestToolEngineResolveInquiry(t *testing.T) {
+	resolved := []write{{toolResolveInquiry, testInquiry.TenantID, testInquiry.ID, ""}}
+	tests := []struct {
+		name         string
+		status       inquiry.Status
+		caseStatus   inquiry.CaseStatus // no case when empty
+		resolveErr   error
+		want         string // in the result
+		wantWrites   []write
+		wantRejected bool
+		wantStatus   inquiry.Status
+	}{
+		{"no case", inquiry.StatusBotHandling, "", nil, "is resolved", resolved, false, inquiry.StatusResolved},
+		{"case done", inquiry.StatusBotHandling, inquiry.CaseDone, nil, "is resolved", resolved, false, inquiry.StatusResolved},
+		{"case cancelled", inquiry.StatusBotHandling, inquiry.CaseCancelled, nil, "is resolved", resolved, false, inquiry.StatusResolved},
+		{"case open", inquiry.StatusBotHandling, inquiry.CaseOpen, nil, "still open", nil, true, inquiry.StatusBotHandling},
+		{"case scheduled", inquiry.StatusBotHandling, inquiry.CaseScheduled, nil, "still scheduled", nil, true, inquiry.StatusBotHandling},
+		{"already resolved", inquiry.StatusResolved, "", nil, "already resolved", nil, false, inquiry.StatusResolved},
+		{"needs the manager", inquiry.StatusNeedsManager, "", errs.ErrInquiryNeedsManager, "only they can close it", resolved, true, inquiry.StatusNeedsManager},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inq := testInquiry
+			inq.Status = tt.status
+			inquiries := &fakeInquiries{mc: inquiry.MaintenanceCase{Status: tt.caseStatus}, resolveErr: tt.resolveErr}
+			if tt.caseStatus == "" {
+				inquiries.caseErr = errs.ErrMaintenanceCaseNotFound
+			}
+
+			result, needsReply, err := NewToolEngine(inquiries).Run(t.Context(), &inq, call(toolResolveInquiry, `{}`))
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if result.IsError != tt.wantRejected || needsReply != tt.wantRejected || !strings.Contains(result.Content, tt.want) {
+				t.Errorf("result = %+v, needs reply %v, want %q, rejected %v", result, needsReply, tt.want, tt.wantRejected)
+			}
+			if !reflect.DeepEqual(inquiries.writes, tt.wantWrites) {
+				t.Errorf("writes = %v, want %v", inquiries.writes, tt.wantWrites)
+			}
+			if inq.Status != tt.wantStatus {
+				t.Errorf("status = %q, want %q", inq.Status, tt.wantStatus)
+			}
+		})
 	}
 }
 
@@ -173,11 +227,12 @@ func TestToolEngineToolsPerCategory(t *testing.T) {
 		call(toolUpdateCategory, `{"category": "repair"}`),
 		call(toolCreateMaintenanceCase, `{"description": "Tap leaks"}`),
 		call(toolCheckMaintenanceCase, `{}`),
+		call(toolResolveInquiry, `{}`),
 	}
 	for category, want := range map[inquiry.Category][]string{
-		inquiry.CategoryRepair:      {toolInvolveManager, toolCreateMaintenanceCase, toolCheckMaintenanceCase},
-		inquiry.CategoryGeneralInfo: {toolInvolveManager},
-		"":                          {toolInvolveManager, toolUpdateCategory},
+		inquiry.CategoryRepair:      {toolInvolveManager, toolResolveInquiry, toolCreateMaintenanceCase, toolCheckMaintenanceCase},
+		inquiry.CategoryGeneralInfo: {toolInvolveManager, toolResolveInquiry},
+		"":                          {toolInvolveManager, toolResolveInquiry, toolUpdateCategory},
 	} {
 		t.Run("category "+string(category), func(t *testing.T) {
 			var offered []string
@@ -243,8 +298,8 @@ func TestToolEngineRejectsWrongCalls(t *testing.T) {
 			if !needsReply || !result.IsError || result.CallID != tt.call.ID || !strings.Contains(result.Content, tt.want) {
 				t.Errorf("result = %+v, needs reply %v, want an error for the model containing %q", result, needsReply, tt.want)
 			}
-			if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.Escalated() {
-				t.Errorf("category, status, escalated = %q, %q, %v, want them unchanged", inq.Category, inq.Status, inq.Escalated())
+			if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.HandledBy != testInquiry.HandledBy {
+				t.Errorf("category, status, handler = %q, %q, %q, want them unchanged", inq.Category, inq.Status, inq.HandledBy)
 			}
 		})
 	}
@@ -260,6 +315,7 @@ func TestToolEngineFailure(t *testing.T) {
 		{inquiry.CategoryRepair, call(toolInvolveManager, `{"reason": "emergency"}`)},
 		{inquiry.CategoryRepair, call(toolCreateMaintenanceCase, `{"description": "Tap leaks"}`)},
 		{inquiry.CategoryRepair, call(toolCheckMaintenanceCase, `{}`)},
+		{inquiry.CategoryGeneralInfo, call(toolResolveInquiry, `{}`)},
 	}
 	for _, tt := range tests {
 		inq := testInquiry
@@ -267,8 +323,8 @@ func TestToolEngineFailure(t *testing.T) {
 		if _, _, err := NewToolEngine(&fakeInquiries{err: dbDown}).Run(t.Context(), &inq, tt.call); !errors.Is(err, dbDown) {
 			t.Errorf("%s: err = %v, want it to wrap %v", tt.call.Name, err, dbDown)
 		}
-		if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.Escalated() {
-			t.Errorf("%s: category, status, escalated = %q, %q, %v, want them unchanged", tt.call.Name, inq.Category, inq.Status, inq.Escalated())
+		if inq.Category != tt.category || inq.Status != testInquiry.Status || inq.HandledBy != testInquiry.HandledBy {
+			t.Errorf("%s: category, status, handler = %q, %q, %q, want them unchanged", tt.call.Name, inq.Category, inq.Status, inq.HandledBy)
 		}
 	}
 }

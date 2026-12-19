@@ -246,8 +246,13 @@ func TestRespondStopsAgentThatNeverReplies(t *testing.T) {
 type flowInquiries struct {
 	Inquiries // nil: the flow tests don't use the other methods
 
-	recent      []inquiry.Inquiry
+	recent []inquiry.Inquiry
+	// When the manager replies, if they do: while the message is being matched, or
+	// while the process agent works.
+	repliesWhileMatching, repliesWhileProcessing bool
+
 	listErr     error
+	getErr      error
 	caseErr     error
 	escalateErr error
 	failedSends int // how many sends fail before one works
@@ -286,16 +291,30 @@ func (f *flowInquiries) Create(ctx context.Context, tenantID uuid.UUID, category
 		Reference: "R-26-new",
 		Category:  category,
 		Status:    inquiry.StatusBotHandling,
+		HandledBy: inquiry.HandledByBot,
 		Messages:  []inquiry.Message{{Author: inquiry.AuthorTenant, Body: text}},
 	}
 	return inq, f.record(ctx, "create %q: %s", category, text)
 }
 
-func (f *flowInquiries) AppendMessage(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error) {
+func (f *flowInquiries) AppendMessage(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Inquiry, error) {
 	if scope != inquiry.AsTenant(testInquiry.TenantID) || inquiryID != testInquiry.ID {
-		return inquiry.Message{}, errs.ErrInquiryNotFound
+		return inquiry.Inquiry{}, errs.ErrInquiryNotFound
 	}
-	return inquiry.Message{Author: author, Body: body}, f.record(ctx, "append by %s: %s", author, body)
+	i := slices.IndexFunc(f.recent, func(inq inquiry.Inquiry) bool { return inq.ID == inquiryID })
+	inq := f.recent[i]
+	if f.repliesWhileMatching {
+		inq.HandledBy = inquiry.HandledByManager
+	}
+	inq.Messages = append(slices.Clip(inq.Messages), inquiry.Message{Author: author, Body: body})
+	return inq, f.record(ctx, "append by %s: %s", author, body)
+}
+
+func (f *flowInquiries) Get(context.Context, inquiry.Scope, uuid.UUID) (inquiry.Inquiry, error) {
+	if f.repliesWhileProcessing {
+		return inquiry.Inquiry{HandledBy: inquiry.HandledByManager}, f.getErr
+	}
+	return inquiry.Inquiry{HandledBy: inquiry.HandledByBot}, f.getErr
 }
 
 func (f *flowInquiries) SendMessageToTenant(ctx context.Context, _ inquiry.Scope, _ uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error) {
@@ -311,6 +330,14 @@ func (f *flowInquiries) Escalate(ctx context.Context, _, _ uuid.UUID, reason inq
 		return f.escalateErr
 	}
 	return f.record(ctx, "escalate: %s", reason)
+}
+
+func (f *flowInquiries) GetMaintenanceCase(context.Context, uuid.UUID, uuid.UUID) (inquiry.MaintenanceCase, error) {
+	return inquiry.MaintenanceCase{}, errs.ErrMaintenanceCaseNotFound
+}
+
+func (f *flowInquiries) ResolveByBot(ctx context.Context, _, _ uuid.UUID) error {
+	return f.record(ctx, "resolve")
 }
 
 func (f *flowInquiries) CreateMaintenanceCase(ctx context.Context, _, _ uuid.UUID, description string) (inquiry.MaintenanceCase, error) {
@@ -331,9 +358,15 @@ func TestHandleMessage(t *testing.T) {
 		{Author: inquiry.AuthorTenant, Body: "kitchen tap is leaking"},
 		{Author: inquiry.AuthorBot, Body: "Since when?"},
 	}
-	escalated := past
-	escalated.EscalationReason = inquiry.ReasonTenantAsked
-	escalated.Status = inquiry.StatusWaitingOnTenant // the manager has answered
+	withManager := past
+	withManager.HandledBy = inquiry.HandledByManager
+	withManager.Status = inquiry.StatusWaitingOnTenant // the manager has answered
+	llmFailed := past
+	llmFailed.EscalationReason = inquiry.ReasonLLMUnavailable
+	llmFailed.Status = inquiry.StatusNeedsManager
+	resolved := past
+	resolved.EscalationReason = inquiry.ReasonTenantAsked // from before it was resolved
+	resolved.Status = inquiry.StatusResolved
 	openCase := llm.Turn{Text: "A case is open.", ToolCalls: []llm.ToolCall{call(toolCreateMaintenanceCase, `{"description": "Tap leaks"}`)}}
 	emergency := call(toolInvolveManager, `{"reason": "emergency"}`)
 
@@ -394,8 +427,58 @@ func TestHandleMessage(t *testing.T) {
 		{
 			name:      "the manager has the inquiry",
 			agent:     scriptedAgent{match: past.ID, err: errors.New("must not be asked")},
-			inquiries: flowInquiries{recent: []inquiry.Inquiry{escalated}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{withManager}},
 			want:      []string{"append by tenant: " + text},
+		},
+		{
+			name:      "the manager replies while the message is matched",
+			agent:     scriptedAgent{match: past.ID, err: errors.New("must not be asked")},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{past}, repliesWhileMatching: true},
+			want:      []string{"append by tenant: " + text},
+		},
+		{
+			name:      "the manager replies while the bot works",
+			agent:     scriptedAgent{match: past.ID, turns: []llm.Turn{{Text: "Where is it?"}}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{past}, repliesWhileProcessing: true},
+			want:      []string{"append by tenant: " + text},
+		},
+		{
+			name:      "the bot involves the manager",
+			agent:     scriptedAgent{match: past.ID, turns: []llm.Turn{{Text: "Leave the flat.", ToolCalls: []llm.ToolCall{emergency}}}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{past}, repliesWhileProcessing: true}, // it looks the same as a reply
+			want:      []string{"append by tenant: " + text, "escalate: emergency", "send by bot: Leave the flat."},
+		},
+		{
+			name:      "the bot answers again after an LLM failure",
+			agent:     scriptedAgent{match: past.ID, turns: []llm.Turn{{Text: "Tomorrow."}}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{llmFailed}},
+			want:      []string{"append by tenant: " + text, "send by bot: Tomorrow."},
+		},
+		{
+			name:      "the bot resolves the inquiry",
+			agent:     scriptedAgent{match: past.ID, turns: []llm.Turn{{Text: "Glad to hear it!", ToolCalls: []llm.ToolCall{call(toolResolveInquiry, `{}`)}}}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{past}},
+			want:      []string{"append by tenant: " + text, "resolve", "send by bot: Glad to hear it!"},
+		},
+		{
+			name:      "the bot answers in a resolved inquiry",
+			agent:     scriptedAgent{match: past.ID, turns: []llm.Turn{{Text: "You're welcome!"}}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{resolved}},
+			want:      []string{"append by tenant: " + text, "send by bot: You're welcome!"},
+		},
+		{
+			name:      "process agent fails in an inquiry that was escalated and resolved",
+			agent:     scriptedAgent{match: past.ID, err: down},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{resolved}},
+			want:      []string{"append by tenant: " + text, "escalate: llm_unavailable", holding},
+			wantErr:   true,
+		},
+		{
+			name:      "the inquiry can't be read before sending",
+			agent:     scriptedAgent{match: past.ID, turns: []llm.Turn{{Text: "Where is it?"}}},
+			inquiries: flowInquiries{recent: []inquiry.Inquiry{past}, getErr: down},
+			want:      []string{"append by tenant: " + text, "escalate: reply_unavailable", holding},
+			wantErr:   true,
 		},
 		{
 			name:      "historic agent fails",
