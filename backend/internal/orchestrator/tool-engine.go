@@ -39,8 +39,8 @@ var (
 		Parameters: []llm.Parameter{{
 			Name: "reason",
 			Description: "emergency: people or the building are in danger. " +
-				"tenant_asked: the tenant wants to talk to a person. " +
-				"bot_asked: you can't help any further.",
+				"tenant_asked: the tenant asks in so many words for a person or the property manager. " +
+				"bot_asked: everything else, also when the tenant needs something that only the manager can do.",
 			Enum: []string{
 				string(inquiry.ReasonEmergency),
 				string(inquiry.ReasonTenantAsked),
