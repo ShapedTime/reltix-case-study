@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -97,7 +98,7 @@ func (s *ExternalPlatformStub) CreateMaintenanceCase(ctx context.Context, tenant
 	rows, _ := s.pool.Query(ctx, `
 		INSERT INTO platform.maintenance_cases (tenant_id, description)
 		VALUES ($1, $2)
-		RETURNING id, description, status, scheduled_for`,
+		RETURNING id, tenant_id, description, status, scheduled_for`,
 		tenantID, description)
 	mc, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[MaintenanceCase])
 	if err != nil {
@@ -110,7 +111,7 @@ func (s *ExternalPlatformStub) CreateMaintenanceCase(ctx context.Context, tenant
 // errs.ErrMaintenanceCaseNotFound if it doesn't exist or is not the tenant's.
 func (s *ExternalPlatformStub) GetMaintenanceCase(ctx context.Context, tenantID, caseID uuid.UUID) (MaintenanceCase, error) {
 	rows, _ := s.pool.Query(ctx, `
-		SELECT id, description, status, scheduled_for
+		SELECT id, tenant_id, description, status, scheduled_for
 		FROM platform.maintenance_cases
 		WHERE id = $1
 		  AND tenant_id = $2`,
@@ -121,6 +122,44 @@ func (s *ExternalPlatformStub) GetMaintenanceCase(ctx context.Context, tenantID,
 	}
 	if err != nil {
 		return MaintenanceCase{}, fmt.Errorf("select platform case: %w", err)
+	}
+	return mc, nil
+}
+
+// ListMaintenanceCasesByManager returns the cases of the manager's tenants: open
+// ones first, then scheduled ones by date, then the closed ones.
+func (s *ExternalPlatformStub) ListMaintenanceCasesByManager(ctx context.Context, managerID uuid.UUID) ([]MaintenanceCase, error) {
+	rows, _ := s.pool.Query(ctx, `
+		SELECT id, tenant_id, description, status, scheduled_for
+		FROM platform.maintenance_cases
+		WHERE tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $1)
+		ORDER BY CASE status WHEN 'open' THEN 1 WHEN 'scheduled' THEN 2 ELSE 3 END, scheduled_for, id`,
+		managerID)
+	cases, err := pgx.CollectRows(rows, pgx.RowToStructByName[MaintenanceCase])
+	if err != nil {
+		return nil, fmt.Errorf("list platform cases: %w", err)
+	}
+	return cases, nil
+}
+
+// UpdateMaintenanceCase sets the status of a case of the manager's tenants, and
+// the date of the visit unless scheduledFor is nil. It returns
+// errs.ErrMaintenanceCaseNotFound if the case doesn't exist or is not one of the
+// manager's.
+func (s *ExternalPlatformStub) UpdateMaintenanceCase(ctx context.Context, managerID, caseID uuid.UUID, status CaseStatus, scheduledFor *time.Time) (MaintenanceCase, error) {
+	rows, _ := s.pool.Query(ctx, `
+		UPDATE platform.maintenance_cases
+		SET status = $3, scheduled_for = COALESCE($4, scheduled_for)
+		WHERE id = $1
+		  AND tenant_id IN (SELECT tenant_id FROM platform.manager_tenants WHERE manager_id = $2)
+		RETURNING id, tenant_id, description, status, scheduled_for`,
+		caseID, managerID, status, scheduledFor)
+	mc, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[MaintenanceCase])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MaintenanceCase{}, errs.ErrMaintenanceCaseNotFound
+	}
+	if err != nil {
+		return MaintenanceCase{}, fmt.Errorf("update platform case: %w", err)
 	}
 	return mc, nil
 }

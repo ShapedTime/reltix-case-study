@@ -70,7 +70,8 @@ type inquirySummary struct {
 
 // MatchMessageToPastInquiries returns the id of the past inquiry the message
 // belongs to, or uuid.Nil() if it starts a new one. The inquiries must all be
-// the sender's own, with their messages loaded.
+// the sender's own, with their messages loaded, and the one with the latest
+// message first: if the message fits several, that one is chosen.
 func (s *Service) MatchMessageToPastInquiries(ctx context.Context, text string, inquiries []inquiry.Inquiry) (uuid.UUID, error) {
 	if len(inquiries) == 0 {
 		return uuid.Nil(), nil

@@ -1,19 +1,29 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import { listInquiries, type Inquiry, type Manager } from './api'
-import { categoryLabels, formatTime, statusLabels } from './inquiry-format'
+import { listInquiries, listMaintenanceCases, type Inquiry, type MaintenanceCase, type Manager } from './api'
+import { caseStatusLabels, categoryLabels, formatDate, formatTime, statusLabels } from './inquiry-format'
+import { MaintenanceCaseModal } from './maintenance-case-modal'
 import { loadManager } from './selected-manager'
 
 function Inbox({ manager }: { manager: Manager }) {
   const [inquiries, setInquiries] = useState<Inquiry[]>()
+  const [cases, setCases] = useState<MaintenanceCase[]>()
+  const [openCase, setOpenCase] = useState<MaintenanceCase>()
+  const [casesSaved, setCasesSaved] = useState(0)
   const [failed, setFailed] = useState(false)
 
+  // Saving a case loads everything again: the message to the tenant also changes
+  // the inquiry's latest message.
   useEffect(() => {
-    listInquiries(manager.id)
-      .then(setInquiries)
+    Promise.all([listInquiries(manager.id), listMaintenanceCases(manager.id)])
+      .then(([latestInquiries, latestCases]) => {
+        setInquiries(latestInquiries)
+        setCases(latestCases)
+        setFailed(false)
+      })
       .catch(() => setFailed(true))
-  }, [manager.id])
+  }, [manager.id, casesSaved])
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
@@ -24,10 +34,26 @@ function Inbox({ manager }: { manager: Manager }) {
         </a>
       </header>
 
-      {failed && <p className="text-red-700">Could not load the inquiries.</p>}
+      {failed && <p className="text-red-700">Could not load the inbox.</p>}
       {!failed && !inquiries && <p className="text-gray-500">Loading…</p>}
       {inquiries?.length === 0 && <p className="text-gray-500">There are no inquiries.</p>}
       {inquiries && inquiries.length > 0 && <InquiryTable inquiries={inquiries} />}
+
+      {cases && (
+        <section className="mt-10">
+          <h2 className="mb-4 text-xl font-semibold">Maintenance cases</h2>
+          {cases.length === 0 && <p className="text-gray-500">There are no maintenance cases.</p>}
+          {cases.length > 0 && <CaseTable cases={cases} onOpen={setOpenCase} />}
+        </section>
+      )}
+      {openCase && (
+        <MaintenanceCaseModal
+          managerID={manager.id}
+          maintenanceCase={openCase}
+          onSaved={() => setCasesSaved((count) => count + 1)}
+          onClose={() => setOpenCase(undefined)}
+        />
+      )}
     </main>
   )
 }
@@ -57,6 +83,42 @@ function InquiryTable({ inquiries }: { inquiries: Inquiry[] }) {
               <td className="px-4 py-3">{categoryLabels[inquiry.category]}</td>
               <td className="px-4 py-3">{statusLabels[inquiry.status]}</td>
               <td className="px-4 py-3">{formatTime(inquiry.last_message_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function CaseTable({ cases, onOpen }: { cases: MaintenanceCase[]; onOpen: (maintenanceCase: MaintenanceCase) => void }) {
+  return (
+    <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+      <table className="w-full text-left whitespace-nowrap">
+        <thead className="border-b border-gray-200 text-sm text-gray-500">
+          <tr>
+            <th className="px-4 py-3 font-medium">Tenant</th>
+            <th className="px-4 py-3 font-medium">Description</th>
+            <th className="px-4 py-3 font-medium">Status</th>
+            <th className="px-4 py-3 font-medium">Visit</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-200">
+          {cases.map((maintenanceCase) => (
+            <tr key={maintenanceCase.id}>
+              <td className="px-4 py-3">
+                <button
+                  className="cursor-pointer text-blue-700 hover:underline"
+                  onClick={() => onOpen(maintenanceCase)}
+                >
+                  {maintenanceCase.tenant_name}
+                </button>
+              </td>
+              <td className="min-w-64 px-4 py-3 whitespace-normal">{maintenanceCase.description}</td>
+              <td className="px-4 py-3">{caseStatusLabels[maintenanceCase.status]}</td>
+              <td className="px-4 py-3">
+                {maintenanceCase.scheduled_for ? formatDate(maintenanceCase.scheduled_for) : '–'}
+              </td>
             </tr>
           ))}
         </tbody>

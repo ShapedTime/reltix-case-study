@@ -34,7 +34,8 @@ type inquiryResponse struct {
 
 type inquiryDetailResponse struct {
 	inquiryResponse
-	Messages []messageResponse `json:"messages"` // oldest first
+	Messages        []messageResponse        `json:"messages"`         // oldest first
+	MaintenanceCase *maintenanceCaseResponse `json:"maintenance_case"` // null if there is none
 }
 
 type messageResponse struct {
@@ -113,6 +114,13 @@ func (s *Service) handleGetInquiry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to get inquiry", http.StatusInternalServerError)
 		return
 	}
+	mc, err := s.inquiries.GetMaintenanceCase(r.Context(), inq.TenantID, inq.ID)
+	hasCase := err == nil
+	if err != nil && !errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
+		slog.Error("get maintenance case", "err", err)
+		http.Error(w, "failed to get inquiry", http.StatusInternalServerError)
+		return
+	}
 	names, err := s.tenantNames(r.Context(), managerID)
 	if err != nil {
 		slog.Error("load tenant names", "err", err)
@@ -126,6 +134,10 @@ func (s *Service) handleGetInquiry(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, m := range inq.Messages {
 		resp.Messages = append(resp.Messages, newMessageResponse(m))
+	}
+	if hasCase {
+		caseResp := newMaintenanceCaseResponse(mc, names[mc.TenantID])
+		resp.MaintenanceCase = &caseResp
 	}
 	writeJSON(w, resp)
 }

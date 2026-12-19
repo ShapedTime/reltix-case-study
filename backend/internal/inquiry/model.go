@@ -65,15 +65,18 @@ type CaseStatus string
 const (
 	CaseOpen      CaseStatus = "open" // no visit scheduled yet
 	CaseScheduled CaseStatus = "scheduled"
+	CaseCancelled CaseStatus = "cancelled"
+	CaseDone      CaseStatus = "done"
 )
 
 // MaintenanceCase is a repair case in the existing platform. An inquiry has at
 // most one.
 type MaintenanceCase struct {
 	ID           uuid.UUID  `db:"id"`
+	TenantID     uuid.UUID  `db:"tenant_id"`
 	Description  string     `db:"description"`
 	Status       CaseStatus `db:"status"`
-	ScheduledFor *time.Time `db:"scheduled_for"` // a date; nil until a visit is scheduled
+	ScheduledFor *time.Time `db:"scheduled_for"` // a date; nil until a visit is scheduled, kept when the case is closed
 }
 
 // Manager is a property manager in the existing platform.

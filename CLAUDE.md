@@ -43,17 +43,19 @@ Tools are actions (`involve_manager`, `create_maintenance_case`), lookups (`chec
 
 Secrets come from the environment only, never `backend/config.yml`. A package with settings declares its own `Config` struct and takes it as an argument; `internal/config` composes and loads them, and only `cmd/server` imports it.
 
-The existing platform is stubbed in Postgres (`platform` schema). `inquiry` opens and reads maintenance cases only through `ExternalPlatformStub`, which has its own connections and never joins an `inquiry` transaction. Case status is read from the stub each time `check_maintenance_case` is called, never copied onto the inquiry.
+The existing platform is stubbed in Postgres (`platform` schema). Maintenance cases are opened, read and updated only through `ExternalPlatformStub`, which has its own connections and never joins an `inquiry` transaction. Case status is read from the stub each time it is needed, never copied onto the inquiry.
+
+A case is `open`, `scheduled`, `cancelled` or `done`. Only managers change it, through `inbox`, and never back to `open`. `inquiry.UpdateMaintenanceCase` then sends the tenant a fixed message in the case's inquiry, except for a visit before today (UTC, in the API and the frontend). If it can't be sent, the change stays and the manager is told.
 
 ## Invariants
 
 - Only `gateway` decides the tenant id. It never comes from message text or LLM output.
 - Tool-call arguments supply only the case description, the escalation reason and the category; tenant and inquiry ids come from the orchestrator's context.
 - If the historic agent returns an inquiry id that wasn't in the list it was given, treat the message as a new inquiry.
-- Every inquiry read or write is scoped to a tenant or a manager. Out of scope returns "not found".
+- Every inquiry or maintenance case read or write is scoped to a tenant or a manager. Out of scope returns "not found". The `platform` tables have no row-level security, so there the query's filter is the only check.
 - The server connects as role `reltix_app` so row-level security applies. Each transaction on `inquiry` tables sets exactly one of `app.tenant_id` or `app.manager_id`, locally to the transaction. Queries still filter explicitly.
 - Prompts contain only the current tenant's data. It goes into an agent's YAML input, never into a prompt template.
-- Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated` for this, never `status`, which moves on: `AppendMessage` and `SendMessageToTenant` set an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's.
+- Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated` for this, never `status`, which moves on: `AppendMessage` and `SendMessageToTenant` set an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's. Messages about a maintenance case are the system's and don't change it.
 - On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox. The same goes for a bot reply that can't be sent, with the reason `reply_unavailable` instead of `llm_unavailable`. If the agent had already involved the manager, its reason is kept.
 - An unknown sender gets a generic reply.
 

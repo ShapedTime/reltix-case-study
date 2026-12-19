@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import { getInquiry, NotFoundError, sendReply, type InquiryDetail, type Manager, type Message } from './api'
-import { categoryLabels, formatTime, statusLabels } from './inquiry-format'
+import {
+  getInquiry,
+  NotFoundError,
+  sendReply,
+  type InquiryDetail,
+  type MaintenanceCase,
+  type Manager,
+  type Message,
+} from './api'
+import { caseStatusLabels, categoryLabels, formatDate, formatTime, statusLabels } from './inquiry-format'
+import { MaintenanceCaseModal } from './maintenance-case-modal'
 import { loadManager } from './selected-manager'
 
 const pollInterval = 5000 // milliseconds
@@ -20,10 +29,13 @@ const authorLabels: Record<Message['author'], string> = {
 function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: string }) {
   const [inquiry, setInquiry] = useState<InquiryDetail>()
   const [error, setError] = useState('')
-  const [repliesSent, setRepliesSent] = useState(0)
+  const [changes, setChanges] = useState(0) // replies sent and cases saved here
+  // The case as it was when the manager opened it, so that loading the inquiry
+  // again doesn't change the form while they use it.
+  const [openCase, setOpenCase] = useState<MaintenanceCase>()
 
-  // Loads the inquiry now and then every pollInterval. A sent reply starts this
-  // over, so that the reply and the new status show right away.
+  // Loads the inquiry now and then every pollInterval. A change starts this over,
+  // so that the new message and status show right away.
   useEffect(() => {
     let stopped = false
     let timer: number | undefined
@@ -51,7 +63,7 @@ function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: stri
       stopped = true
       clearTimeout(timer)
     }
-  }, [manager.id, inquiryID, repliesSent])
+  }, [manager.id, inquiryID, changes])
 
   return (
     <main className="mx-auto flex h-dvh max-w-3xl flex-col gap-4 px-4 py-6">
@@ -68,16 +80,42 @@ function InquiryPage({ manager, inquiryID }: { manager: Manager; inquiryID: stri
             <p className="text-gray-500">
               {inquiry.reference} · {categoryLabels[inquiry.category]} · {statusLabels[inquiry.status]}
             </p>
+            {inquiry.maintenance_case && (
+              <CaseButton maintenanceCase={inquiry.maintenance_case} onOpen={setOpenCase} />
+            )}
           </header>
           <MessageList messages={inquiry.messages} />
           <ReplyForm
             managerID={manager.id}
             inquiryID={inquiryID}
-            onSent={() => setRepliesSent((count) => count + 1)}
+            onSent={() => setChanges((count) => count + 1)}
           />
         </>
       )}
+      {openCase && (
+        <MaintenanceCaseModal
+          managerID={manager.id}
+          maintenanceCase={openCase}
+          onSaved={() => setChanges((count) => count + 1)}
+          onClose={() => setOpenCase(undefined)}
+        />
+      )}
     </main>
+  )
+}
+
+function CaseButton({
+  maintenanceCase,
+  onOpen,
+}: {
+  maintenanceCase: MaintenanceCase
+  onOpen: (maintenanceCase: MaintenanceCase) => void
+}) {
+  return (
+    <button className="cursor-pointer text-blue-700 hover:underline" onClick={() => onOpen(maintenanceCase)}>
+      Maintenance case: {caseStatusLabels[maintenanceCase.status]}
+      {maintenanceCase.scheduled_for && ` · Visit on ${formatDate(maintenanceCase.scheduled_for)}`}
+    </button>
   )
 }
 

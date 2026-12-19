@@ -3,6 +3,7 @@ package inquiry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net/url"
 	"os"
@@ -328,6 +329,190 @@ func TestCreateMaintenanceCaseConcurrently(t *testing.T) {
 	}
 	if opened != 1 {
 		t.Errorf("opened %d cases, want 1", opened)
+	}
+}
+
+func TestUpdateMaintenanceCase(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	nextWeek, lastWeek := today.AddDate(0, 0, 7), today.AddDate(0, 0, -7)
+	blocked := errors.New("bot was blocked by the user")
+
+	for name, tt := range map[string]struct {
+		status       CaseStatus
+		scheduledFor *time.Time
+		sendErr      error
+		want         string // the message to the tenant, with %s for the reference; empty if none
+		wantFailed   bool
+	}{
+		"scheduled":             {status: CaseScheduled, scheduledFor: &nextWeek, want: "Your repair visit (%s) is scheduled for " + nextWeek.Format("2 January 2006") + "."},
+		"scheduled today":       {status: CaseScheduled, scheduledFor: &today, want: "Your repair visit (%s) is scheduled for " + today.Format("2 January 2006") + "."},
+		"scheduled in the past": {status: CaseScheduled, scheduledFor: &lastWeek},
+		"cancelled":             {status: CaseCancelled, want: "Your repair (%s) has been cancelled. If you still need help, reply here."},
+		"done":                  {status: CaseDone, want: "Your repair (%s) is marked as done. If something still isn't right, reply here."},
+		"sending fails":         {status: CaseDone, sendErr: blocked, want: "Your repair (%s) is marked as done. If something still isn't right, reply here.", wantFailed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := db.addTenant(manager)
+			inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			created, err := svc.CreateMaintenanceCase(t.Context(), tenant, inq.ID, "Kitchen tap leaks")
+			if err != nil {
+				t.Fatalf("CreateMaintenanceCase: %v", err)
+			}
+			// The manager must still see that the tenant waits for an answer.
+			if err := svc.Escalate(t.Context(), tenant, inq.ID, ReasonTenantAsked); err != nil {
+				t.Fatalf("Escalate: %v", err)
+			}
+			var sent, wantSent []string
+			svc.SetGateway(gatewayFunc(func(_ context.Context, to uuid.UUID, text string) error {
+				if to != tenant {
+					t.Errorf("sent to tenant %s, want %s", to, tenant)
+				}
+				sent = append(sent, text)
+				return tt.sendErr
+			}))
+			if tt.want != "" {
+				wantSent = []string{fmt.Sprintf(tt.want, inq.Reference)}
+			}
+
+			updated, failed, err := svc.UpdateMaintenanceCase(t.Context(), manager, created.ID, tt.status, tt.scheduledFor)
+			if err != nil {
+				t.Fatalf("UpdateMaintenanceCase: %v", err)
+			}
+
+			if failed != tt.wantFailed {
+				t.Errorf("notificationFailed = %v, want %v", failed, tt.wantFailed)
+			}
+			if !slices.Equal(sent, wantSent) {
+				t.Errorf("sent %q, want %q", sent, wantSent)
+			}
+			saved, err := svc.GetMaintenanceCase(t.Context(), tenant, inq.ID)
+			if err != nil {
+				t.Fatalf("GetMaintenanceCase: %v", err)
+			}
+			for _, mc := range []MaintenanceCase{updated, saved} {
+				if mc.ID != created.ID || mc.TenantID != tenant || mc.Status != tt.status {
+					t.Errorf("case = %+v, want %s of tenant %s with status %s", mc, created.ID, tenant, tt.status)
+				}
+				if (mc.ScheduledFor == nil) != (tt.scheduledFor == nil) || (mc.ScheduledFor != nil && !mc.ScheduledFor.Equal(*tt.scheduledFor)) {
+					t.Errorf("ScheduledFor = %v, want %v", mc.ScheduledFor, tt.scheduledFor)
+				}
+			}
+
+			wantThread := []string{"tenant: kitchen tap is leaking"}
+			if tt.want != "" && tt.sendErr == nil {
+				wantThread = append(wantThread, "system: "+wantSent[0])
+			}
+			got, err := svc.Get(t.Context(), AsManager(manager), inq.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if !slices.Equal(thread(got), wantThread) {
+				t.Errorf("messages = %q, want %q", thread(got), wantThread)
+			}
+			if got.Status != StatusNeedsManager {
+				t.Errorf("inquiry status = %q, want %q", got.Status, StatusNeedsManager)
+			}
+		})
+	}
+}
+
+// Closing a case keeps the date of its visit, and a closed case can be scheduled
+// again.
+func TestUpdateMaintenanceCaseDate(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	tenant := db.addTenant(manager)
+	// Without an inquiry there is nowhere to tell the tenant.
+	mc, err := svc.ExternalPlatformStub.CreateMaintenanceCase(t.Context(), tenant, "Kitchen tap leaks")
+	if err != nil {
+		t.Fatalf("CreateMaintenanceCase: %v", err)
+	}
+	first, second := time.Date(2090, 5, 17, 0, 0, 0, 0, time.UTC), time.Date(2090, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, step := range []struct {
+		status       CaseStatus
+		scheduledFor *time.Time
+		want         time.Time
+	}{
+		{CaseScheduled, &first, first},
+		{CaseCancelled, nil, first},
+		{CaseScheduled, &second, second},
+		{CaseDone, nil, second},
+	} {
+		got, failed, err := svc.UpdateMaintenanceCase(t.Context(), manager, mc.ID, step.status, step.scheduledFor)
+		if err != nil {
+			t.Fatalf("UpdateMaintenanceCase to %s: %v", step.status, err)
+		}
+		if got.Status != step.status || got.ScheduledFor == nil || !got.ScheduledFor.Equal(step.want) {
+			t.Errorf("case = %+v, want %s with %v", got, step.status, step.want)
+		}
+		if !failed {
+			t.Errorf("%s: notificationFailed = false for a case without an inquiry", step.status)
+		}
+	}
+}
+
+func TestMaintenanceCasesOfAnotherManager(t *testing.T) {
+	svc, db := setup(t)
+	m1, m2 := db.addManager(), db.addManager()
+	tenant := db.addTenant(m1)
+	db.addTenant(m2)
+	inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	mc, err := svc.CreateMaintenanceCase(t.Context(), tenant, inq.ID, "Kitchen tap leaks")
+	if err != nil {
+		t.Fatalf("CreateMaintenanceCase: %v", err)
+	}
+	svc.SetGateway(gatewayFunc(func(context.Context, uuid.UUID, string) error {
+		t.Error("the tenant was told")
+		return nil
+	}))
+
+	if cases, err := svc.ExternalPlatformStub.ListMaintenanceCasesByManager(t.Context(), m2); err != nil || len(cases) != 0 {
+		t.Errorf("cases of M2 = %+v, %v, want none", cases, err)
+	}
+	if _, _, err := svc.UpdateMaintenanceCase(t.Context(), m2, mc.ID, CaseDone, nil); !errors.Is(err, errs.ErrMaintenanceCaseNotFound) {
+		t.Errorf("UpdateMaintenanceCase as M2: err = %v, want errs.ErrMaintenanceCaseNotFound", err)
+	}
+	cases, err := svc.ExternalPlatformStub.ListMaintenanceCasesByManager(t.Context(), m1)
+	if err != nil {
+		t.Fatalf("ListMaintenanceCasesByManager: %v", err)
+	}
+	if want := []MaintenanceCase{mc}; !slices.Equal(cases, want) {
+		t.Errorf("cases of M1 = %+v, want the unchanged %+v", cases, want)
+	}
+}
+
+func TestListMaintenanceCasesOrder(t *testing.T) {
+	svc, db := setup(t)
+	manager := db.addManager()
+	tenant := db.addTenant(manager)
+	for _, sql := range []string{
+		`INSERT INTO platform.maintenance_cases (tenant_id, description, status) VALUES ($1, 'cancelled', 'cancelled')`,
+		`INSERT INTO platform.maintenance_cases (tenant_id, description, status, scheduled_for) VALUES ($1, 'later', 'scheduled', '2030-06-01')`,
+		`INSERT INTO platform.maintenance_cases (tenant_id, description, status, scheduled_for) VALUES ($1, 'sooner', 'scheduled', '2030-05-17')`,
+		`INSERT INTO platform.maintenance_cases (tenant_id, description) VALUES ($1, 'open')`,
+	} {
+		db.exec(sql, tenant)
+	}
+
+	cases, err := svc.ExternalPlatformStub.ListMaintenanceCasesByManager(t.Context(), manager)
+	if err != nil {
+		t.Fatalf("ListMaintenanceCasesByManager: %v", err)
+	}
+	var got []string
+	for _, mc := range cases {
+		got = append(got, mc.Description)
+	}
+	if want := []string{"open", "sooner", "later", "cancelled"}; !slices.Equal(got, want) {
+		t.Errorf("order = %q, want %q", got, want)
 	}
 }
 

@@ -241,6 +241,21 @@ func (db store) selectMaintenanceCaseID(ctx context.Context, tenantID, inquiryID
 	return caseID, err
 }
 
+// selectInquiryByCase returns the id and the reference of the inquiry that the
+// case belongs to. It returns errs.ErrInquiryNotFound if the tenant has none.
+func (db store) selectInquiryByCase(ctx context.Context, tenantID, caseID uuid.UUID) (inquiryID uuid.UUID, reference string, err error) {
+	err = db.tx.QueryRow(ctx, `
+		SELECT id, reference
+		FROM inquiry.inquiries
+		WHERE maintenance_case_id = $1
+		  AND tenant_id = $2`,
+		caseID, tenantID).Scan(&inquiryID, &reference)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil(), "", errs.ErrInquiryNotFound
+	}
+	return inquiryID, reference, err
+}
+
 // collectWithMessages reads rows of inquiries joined with their messages, one
 // row per message, into inquiries that each hold their messages. The query
 // selects the inquiry columns and the message columns as message_id,

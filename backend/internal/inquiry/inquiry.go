@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -254,6 +255,60 @@ func (s *Service) GetMaintenanceCase(ctx context.Context, tenantID, inquiryID uu
 		return MaintenanceCase{}, fmt.Errorf("get maintenance case: %w", err)
 	}
 	return mc, nil
+}
+
+// UpdateMaintenanceCase sets the status of a case of the manager's tenants, with
+// the date of the visit if it is scheduled, and tells the tenant. The change stays
+// if the tenant can't be told; notificationFailed is then true. It returns
+// errs.ErrMaintenanceCaseNotFound if the case is not one of the manager's.
+func (s *Service) UpdateMaintenanceCase(ctx context.Context, managerID, caseID uuid.UUID, status CaseStatus, scheduledFor *time.Time) (mc MaintenanceCase, notificationFailed bool, err error) {
+	mc, err = s.ExternalPlatformStub.UpdateMaintenanceCase(ctx, managerID, caseID, status, scheduledFor)
+	if err != nil {
+		return MaintenanceCase{}, false, fmt.Errorf("update maintenance case: %w", err)
+	}
+	if err := s.notifyCaseUpdate(ctx, mc); err != nil {
+		slog.Error("notify tenant of case update", "case_id", mc.ID, "err", err)
+		return mc, true, nil
+	}
+	return mc, false, nil
+}
+
+// notifyCaseUpdate tells the tenant about the case's new status, in the inquiry
+// it belongs to. A visit in the past is only for the records, so the tenant isn't
+// told about it.
+func (s *Service) notifyCaseUpdate(ctx context.Context, mc MaintenanceCase) error {
+	// UTC, as in the frontend, which warns the manager about a past date.
+	today := time.Now().UTC().Format(time.DateOnly)
+	if mc.Status == CaseScheduled && mc.ScheduledFor.Format(time.DateOnly) < today {
+		return nil
+	}
+
+	var inquiryID uuid.UUID
+	var reference string
+	err := s.withScope(ctx, AsTenant(mc.TenantID), func(db store) error {
+		var err error
+		inquiryID, reference, err = db.selectInquiryByCase(ctx, mc.TenantID, mc.ID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("find the case's inquiry: %w", err)
+	}
+
+	var text string
+	switch mc.Status {
+	case CaseScheduled:
+		text = fmt.Sprintf("Your repair visit (%s) is scheduled for %s.", reference, mc.ScheduledFor.Format("2 January 2006"))
+	case CaseCancelled:
+		text = fmt.Sprintf("Your repair (%s) has been cancelled. If you still need help, reply here.", reference)
+	case CaseDone:
+		text = fmt.Sprintf("Your repair (%s) is marked as done. If something still isn't right, reply here.", reference)
+	default:
+		return fmt.Errorf("no message for status %q", mc.Status)
+	}
+	// Not as the manager: that would count as their answer and set an escalated
+	// inquiry to waiting_on_tenant.
+	_, err = s.SendMessageToTenant(ctx, AsTenant(mc.TenantID), inquiryID, AuthorSystem, text)
+	return err
 }
 
 // direction returns "in" for the tenant's messages and "out" for everyone else's.

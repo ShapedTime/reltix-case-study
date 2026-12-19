@@ -3,6 +3,7 @@ package inbox
 
 import (
 	"context"
+	"time"
 	"uuid"
 
 	"github.com/ShapedTime/reltix-case-study/backend/internal/inquiry"
@@ -20,16 +21,22 @@ type Service struct {
 	inquiries Inquiries
 }
 
-// PlatformRecords reads managers and tenants from the existing platform.
+// PlatformRecords reads managers, tenants and maintenance cases from the existing
+// platform.
 type PlatformRecords interface {
 	ListManagers(ctx context.Context) ([]inquiry.Manager, error)
 	ListTenantsByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.Tenant, error)
+	ListMaintenanceCasesByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.MaintenanceCase, error)
 }
 
 type Inquiries interface {
 	ListByManager(ctx context.Context, managerID uuid.UUID) ([]inquiry.Inquiry, error)
 	Get(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID) (inquiry.Inquiry, error)
 	SendMessageToTenant(ctx context.Context, scope inquiry.Scope, inquiryID uuid.UUID, author inquiry.Author, body string) (inquiry.Message, error)
+	GetMaintenanceCase(ctx context.Context, tenantID, inquiryID uuid.UUID) (inquiry.MaintenanceCase, error)
+	// UpdateMaintenanceCase also tells the tenant. If only that fails, the change
+	// stays and notificationFailed is true.
+	UpdateMaintenanceCase(ctx context.Context, managerID, caseID uuid.UUID, status inquiry.CaseStatus, scheduledFor *time.Time) (mc inquiry.MaintenanceCase, notificationFailed bool, err error)
 }
 
 func New(cfg Config, platform PlatformRecords, inquiries Inquiries) *Service {
@@ -41,5 +48,7 @@ func (s *Service) RegisterRoutes(r *router.Group) {
 	r.HandleFunc("GET /inquiries", s.allowFrontend(s.handleListInquiries))
 	r.HandleFunc("GET /inquiries/{id}", s.allowFrontend(s.handleGetInquiry))
 	r.HandleFunc("POST /inquiries/{id}/reply", s.allowFrontend(s.handleSendMessageToTenant))
+	r.HandleFunc("GET /maintenance-cases", s.allowFrontend(s.handleListMaintenanceCases))
+	r.HandleFunc("PATCH /maintenance-cases/{id}", s.allowFrontend(s.handleUpdateMaintenanceCase))
 	r.HandleFunc("OPTIONS /", s.allowFrontend(handlePreflight))
 }

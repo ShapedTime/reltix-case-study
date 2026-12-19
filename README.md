@@ -4,7 +4,7 @@ A tenant reports a repair to a Telegram bot and asks for its status; a property 
 
 **Status:** the repair flow works end to end. The server receives a tenant's message from a Telegram bot or the development endpoint, matches it to one of the tenant's 5 latest inquiries or opens a new one, and answers it. The bot asks for missing details, opens a maintenance case, tells the tenant its status, answers general questions about the building, and hands everything else to the property manager. If the LLM fails, the tenant gets a holding reply and the manager gets the inquiry. Unknown senders get a generic reply.
 
-In the web inbox, a manager picks who they are, sees their tenants' inquiries, with those that need them on top, and replies. Setting the date of a visit has no screen yet (see [Try it](#try-it)).
+In the web inbox, a manager picks who they are, sees their tenants' inquiries, with those that need them on top, and replies. They also see the maintenance cases, schedule a visit, and mark a case as cancelled or done. The tenant gets a message about each of these, except for a visit in the past.
 
 Messages wait in memory while they are handled, so those in progress are lost if the server stops.
 
@@ -52,12 +52,7 @@ curl -i http://127.0.0.1:8080/gateway/inbound \
 
 The answer takes a few seconds. It shows up in the inbox (Anna Schmidt is a tenant of Mia Keller) and, without a Telegram bot token, in the server's log. With a token, sending it fails for tenants that aren't linked to a Telegram account (see below), so the manager gets the inquiry instead.
 
-Answer the bot's question the same way, for example with "since yesterday", and it opens a maintenance case. Schedule a visit for all open cases, then ask when someone is coming:
-
-```sh
-echo "UPDATE platform.maintenance_cases SET status = 'scheduled', scheduled_for = current_date + 1 WHERE status = 'open'" |
-  docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-```
+Answer the bot's question the same way, for example with "since yesterday", and it opens a maintenance case. Schedule a visit in the inbox: click the case below the inquiries, or at the top of its inquiry. The tenant gets a message with the date. Then ask when someone is coming.
 
 Read the inbox API as a manager. The other seeded manager's id ends in 2:
 
@@ -72,6 +67,14 @@ Reply to the tenant as the manager. Without a Telegram bot token, the reply is o
 ```sh
 curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/inquiries/<id>/reply \
   -d '{"text": "Someone will come by tomorrow morning."}'
+```
+
+List the maintenance cases and schedule a visit. The other statuses are `cancelled` and `done`, both without a date; a case can't go back to `open`. If the message to the tenant can't be sent, the change is still saved and `notification_failed` is true:
+
+```sh
+curl -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/maintenance-cases
+curl -X PATCH -H 'X-Manager-ID: a0000000-0000-4000-8000-000000000001' http://127.0.0.1:8080/inbox/maintenance-cases/<id> \
+  -d '{"status": "scheduled", "scheduled_for": "2030-05-17"}'
 ```
 
 pgAdmin runs on http://localhost:5050. Its login is in `compose.yml`; the database credentials are in `.env`.

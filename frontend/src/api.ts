@@ -25,12 +25,21 @@ export type Message = {
   created_at: string
 }
 
-export type InquiryDetail = Inquiry & {
-  messages: Message[] // oldest first
+export type MaintenanceCase = {
+  id: string
+  tenant_name: string
+  description: string
+  status: 'open' | 'scheduled' | 'cancelled' | 'done'
+  scheduled_for: string | null // YYYY-MM-DD, null until a visit is scheduled
 }
 
-// NotFoundError means the inquiry doesn't exist or belongs to another manager's
-// tenant. The API doesn't tell which.
+export type InquiryDetail = Inquiry & {
+  messages: Message[] // oldest first
+  maintenance_case: MaintenanceCase | null
+}
+
+// NotFoundError means the inquiry or the case doesn't exist or belongs to another
+// manager's tenant. The API doesn't tell which.
 export class NotFoundError extends Error {}
 
 export function listManagers(): Promise<Manager[]> {
@@ -54,6 +63,28 @@ export function sendReply(managerID: string, inquiryID: string, text: string): P
     method: 'POST',
     headers: { 'X-Manager-ID': managerID, 'Content-Type': 'application/json' },
     body: JSON.stringify({ text }),
+  })
+}
+
+// listMaintenanceCases returns the cases of the manager's tenants: open ones first,
+// then scheduled ones by date, then the closed ones.
+export function listMaintenanceCases(managerID: string): Promise<MaintenanceCase[]> {
+  return request('/maintenance-cases', { headers: { 'X-Manager-ID': managerID } })
+}
+
+// updateMaintenanceCase sets the case's status, with a date only if it is
+// scheduled. The tenant gets a message, unless the date is in the past. If
+// notification_failed is true, the case is saved but the message was not sent.
+export function updateMaintenanceCase(
+  managerID: string,
+  caseID: string,
+  status: Exclude<MaintenanceCase['status'], 'open'>,
+  scheduledFor: string | null,
+): Promise<MaintenanceCase & { notification_failed: boolean }> {
+  return request(`/maintenance-cases/${encodeURIComponent(caseID)}`, {
+    method: 'PATCH',
+    headers: { 'X-Manager-ID': managerID, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, scheduled_for: scheduledFor }),
   })
 }
 

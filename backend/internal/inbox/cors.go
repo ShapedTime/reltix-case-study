@@ -9,12 +9,13 @@ func (s *Service) allowFrontend(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", s.cfg.FrontendOrigin)
 		w.Header().Set("Access-Control-Allow-Headers", managerIDHeader+", Content-Type")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH")
 		next(w, r)
 	}
 }
 
 // handlePreflight answers the OPTIONS request that browsers send before a
-// cross-origin request with a custom header or a JSON body.
+// cross-origin request with a custom header, a JSON body or the PATCH method.
 func handlePreflight(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }

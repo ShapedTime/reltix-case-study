@@ -77,7 +77,8 @@ var (
 	checkMaintenanceCaseTool = llm.Tool{
 		Name: toolCheckMaintenanceCase,
 		Description: "Returns the maintenance case of this inquiry: its description, its status and the date of the visit. " +
-			"The status is open until a visit is scheduled. " +
+			"The status is open until a visit is scheduled, and cancelled or done once the case is closed. " +
+			"A closed case can still have the date of its last visit. " +
 			"Use it before you say anything about the progress or date of a repair, because both can change at any time.",
 	}
 )
