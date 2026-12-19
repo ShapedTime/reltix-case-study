@@ -75,7 +75,7 @@ func TestPollOnce(t *testing.T) {
 		{
 			name:      "known sender",
 			update:    `{"update_id": 1, "message": {"from": {"id": 1001}, "chat": {"id": 1001, "type": "private"}, "text": "kitchen tap is leaking"}}`,
-			wantCalls: []ingested{{tenant.String(), "kitchen tap is leaking"}},
+			wantCalls: []ingested{{tenant, "kitchen tap is leaking"}},
 		},
 		{
 			name:     "unknown sender",
@@ -124,7 +124,7 @@ func TestPollOnce(t *testing.T) {
 				t.Errorf("offset = %d, want 2", offset)
 			}
 			if !slices.Equal(orchestrator.calls, tt.wantCalls) {
-				t.Errorf("orchestrator got %q, want %q", orchestrator.calls, tt.wantCalls)
+				t.Errorf("orchestrator got %v, want %v", orchestrator.calls, tt.wantCalls)
 			}
 			if !slices.Equal(telegram.sent, tt.wantSent) {
 				t.Errorf("sent %v, want %v", telegram.sent, tt.wantSent)
@@ -152,9 +152,9 @@ func TestPollOnceRetriesAfterFailedLookup(t *testing.T) {
 		t.Fatalf("pollOnce: %v", err)
 	}
 
-	want := []ingested{{tenant.String(), "first"}, {tenant.String(), "second"}}
+	want := []ingested{{tenant, "first"}, {tenant, "second"}}
 	if !slices.Equal(orchestrator.calls, want) {
-		t.Errorf("orchestrator got %q, want %q", orchestrator.calls, want)
+		t.Errorf("orchestrator got %v, want %v", orchestrator.calls, want)
 	}
 }
 

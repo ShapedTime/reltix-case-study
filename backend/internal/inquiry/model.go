@@ -25,10 +25,11 @@ const (
 type EscalationReason string
 
 const (
-	ReasonBotAsked       EscalationReason = "bot_asked"
-	ReasonTenantAsked    EscalationReason = "tenant_asked"
-	ReasonEmergency      EscalationReason = "emergency"
-	ReasonLLMUnavailable EscalationReason = "llm_unavailable"
+	ReasonBotAsked         EscalationReason = "bot_asked"
+	ReasonTenantAsked      EscalationReason = "tenant_asked"
+	ReasonEmergency        EscalationReason = "emergency"
+	ReasonLLMUnavailable   EscalationReason = "llm_unavailable"
+	ReasonReplyUnavailable EscalationReason = "reply_unavailable" // the bot's reply could not be sent
 )
 
 type Author string

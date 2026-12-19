@@ -33,6 +33,8 @@ One Go binary. `cmd/server` wires the `internal/` packages that call each other 
 
 `cmd/server` runs one HTTP server. Each service with HTTP routes exposes `RegisterRoutes(*router.Group)` and is mounted under its own prefix (`/gateway`, later `/inbox`). `POST /gateway/inbound` drives the whole flow without Telegram and must only exist when `env` is `dev`.
 
+`IngestInboundMessage` only queues the message. Each tenant has an in-memory queue and their messages are handled one at a time, in order, so that two quick messages can't open two inquiries; tenants don't wait for each other. All agent work on one message has a time limit (`agentTimeout`), and running out of it counts as an LLM failure.
+
 Per message: resolve tenant → load the tenant's recent history → historic agent matches an existing inquiry or returns null → categorizer (new inquiries only) → save the tenant's message → process agent replies and may call tools → save the reply → send.
 
 The process agent answers the last message of the inquiry it is given. It only gets the instructions (`prompts/process-*.md`) and the tools (`toolsFor`) of the inquiry's category. An inquiry without a category has its own: the agent asks what it is about if the message is too vague, calls `update_category` once the topic is clear, and hands everything else to the manager. After `update_category`, the orchestrator processes the same message again in a new conversation, with the new category's instructions and tools.
@@ -52,7 +54,7 @@ The existing platform is stubbed in Postgres (`platform` schema). `inquiry` open
 - The server connects as role `reltix_app` so row-level security applies. Each transaction on `inquiry` tables sets exactly one of `app.tenant_id` or `app.manager_id`, locally to the transaction. Queries still filter explicitly.
 - Prompts contain only the current tenant's data. It goes into an agent's YAML input, never into a prompt template.
 - Once escalated, an inquiry stays with the manager: new tenant messages are saved to it, but the bot doesn't answer them. Check `Inquiry.Escalated` for this, never `status`, which moves on: `AppendMessage` and `SendMessageToTenant` set an escalated inquiry to `waiting_on_tenant` after a manager's message and back to `needs_manager` after the tenant's.
-- On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox.
+- On LLM failure, or if a tool fails on our side, set the inquiry to `needs_manager` and send a holding reply; it shows at the top of the inbox. The same goes for a bot reply that can't be sent, with the reason `reply_unavailable` instead of `llm_unavailable`. If the agent had already involved the manager, its reason is kept.
 - An unknown sender gets a generic reply.
 
 ## Working with me

@@ -368,6 +368,21 @@ func TestEscalate(t *testing.T) {
 	}
 }
 
+// The database allows every reason the code has.
+func TestEscalateReasons(t *testing.T) {
+	svc, db := setup(t)
+	tenant := db.addTenant(db.addManager())
+	inq, err := svc.Create(t.Context(), tenant, CategoryRepair, "kitchen tap is leaking")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, reason := range []EscalationReason{ReasonBotAsked, ReasonTenantAsked, ReasonEmergency, ReasonLLMUnavailable, ReasonReplyUnavailable} {
+		if err := svc.Escalate(t.Context(), tenant, inq.ID, reason); err != nil {
+			t.Errorf("Escalate with %s: %v", reason, err)
+		}
+	}
+}
+
 // Only an escalated inquiry changes its status with each message, and it stays
 // escalated.
 func TestAppendMessageStatus(t *testing.T) {

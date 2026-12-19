@@ -44,7 +44,8 @@ type TenantRecordsProvider interface {
 
 type Orchestrator interface {
 	// IngestInboundMessage is called when a new message arrives from the gateway.
-	IngestInboundMessage(tenantID string, text string)
+	// It must not wait until the message is handled: that would hold up polling.
+	IngestInboundMessage(tenantID uuid.UUID, text string)
 }
 
 func New(cfg Config, tenantRecordsProvider TenantRecordsProvider, orchestrator Orchestrator) *Service {
@@ -81,14 +82,14 @@ func (s *Service) receive(ctx context.Context, telegramUserID int64, text string
 		return greetingReply, nil
 	}
 
-	if err := s.IngestInboundMessage(tenantID.String(), text); err != nil {
+	if err := s.IngestInboundMessage(tenantID, text); err != nil {
 		return "", fmt.Errorf("ingest inbound message: %w", err)
 	}
 	slog.Info("message accepted", "tenant_id", tenantID)
 	return "", nil
 }
 
-func (s *Service) IngestInboundMessage(tenantID string, text string) error {
+func (s *Service) IngestInboundMessage(tenantID uuid.UUID, text string) error {
 	// we don't wait for the orchestrator to finish processing the message, we just fire and forget
 	// this would be replaced with queue in a real system, but for this case study we just call the orchestrator directly
 	s.orchestrator.IngestInboundMessage(tenantID, text)

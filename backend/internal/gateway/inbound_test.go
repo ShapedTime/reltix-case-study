@@ -54,9 +54,12 @@ type fakeOrchestrator struct {
 	calls []ingested
 }
 
-type ingested struct{ tenantID, text string }
+type ingested struct {
+	tenantID uuid.UUID
+	text     string
+}
 
-func (f *fakeOrchestrator) IngestInboundMessage(tenantID string, text string) {
+func (f *fakeOrchestrator) IngestInboundMessage(tenantID uuid.UUID, text string) {
 	f.calls = append(f.calls, ingested{tenantID, text})
 }
 
@@ -69,7 +72,7 @@ func newHandler(cfg Config, tenants TenantRecordsProvider, orchestrator Orchestr
 func TestInbound(t *testing.T) {
 	tenant := uuid.New()
 	const valid = `{"telegram_user_id": 1001, "text": "kitchen tap is leaking"}`
-	ingestedValid := []ingested{{tenant.String(), "kitchen tap is leaking"}}
+	ingestedValid := []ingested{{tenant, "kitchen tap is leaking"}}
 
 	tests := []struct {
 		name       string
@@ -107,7 +110,7 @@ func TestInbound(t *testing.T) {
 				t.Errorf("body = %q, want %q", rec.Body.String(), tt.wantBody)
 			}
 			if !slices.Equal(orchestrator.calls, tt.wantCalls) {
-				t.Errorf("orchestrator got %q, want %q", orchestrator.calls, tt.wantCalls)
+				t.Errorf("orchestrator got %v, want %v", orchestrator.calls, tt.wantCalls)
 			}
 		})
 	}

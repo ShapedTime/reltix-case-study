@@ -18,6 +18,8 @@ import (
 
 // fakeInquiries records the writes it gets and answers with mc and err.
 type fakeInquiries struct {
+	Inquiries // nil: tools don't use the other methods
+
 	mc     inquiry.MaintenanceCase
 	err    error
 	writes []write
